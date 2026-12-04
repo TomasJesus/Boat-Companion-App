@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+
+# Frontend
+node_modules/
+frontend/dist/
+
+# PyInstaller output
+desktop/build/
+desktop/dist/
+
+# Personal Claude Code settings
+.claude/settings.local.json
+
+# Session logs are NOT ignored: they are evidence for the report.

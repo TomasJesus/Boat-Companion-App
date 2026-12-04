@@ -1,0 +1,5 @@
+# Pin exact versions (==) when the venv is first created (pip freeze), then keep them pinned.
+fastapi
+uvicorn[standard]
+bleak
+pytest
