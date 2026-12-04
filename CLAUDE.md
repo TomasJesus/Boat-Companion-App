@@ -39,7 +39,7 @@ on the day of the demo and honesty about limits matter more than features, range
 - `backend/` – Python 3.11+, FastAPI + uvicorn, `bleak` for Bluetooth LE. REST for routes,
   runs and logs; one WebSocket that pushes live data to the frontend; session log files.
   `--sim` uses the simulated boat instead of Bluetooth.
-- `frontend/` – JavaScript (TypeScript allowed), built with Vite into static files that the
+- `frontend/` – TypeScript, built with Vite into static files that the
   backend serves. Pages:
   - **Mission:** OSM map (Leaflet), draw / edit / delete waypoints (no land / water check),
     save / load routes, upload the route, **Arm**, **Start**, **Disarm**, live position and
@@ -57,19 +57,27 @@ on the day of the demo and honesty about limits matter more than features, range
     Stretch: bacteria map overlay (see Open decisions).
 - `backend/boat_link/` – the only code that talks to the boat. Interface: `connect`,
   `disconnect`, `send(message)`, events `message`, `connected`, `disconnected`, `error`.
-  Implementations: `ble` (real boat) and `sim`.
+  Implementations: `ble` (real boat), `serial` (wired USB to the D1 mini, testing only) and
+  `sim`.
 - `backend/sim/` – simulated boat with the same messages and the same safety behaviour: boots
   disarmed, follows an uploaded route after arm + start, keeps going when the link drops,
   stops on E-stop, goes out of range now and then, answers sensor requests with canned data.
 - `desktop/` – packaging of the executable.
+- `firmware/` – PlatformIO project for the microcontroller side of the link (see
+  `firmware/CLAUDE.md`). Testing on a Wemos D1 mini clone (ESP8266, **no Bluetooth**); final
+  target Arduino Nano ESP32 (ESP32-S3, BLE). Not needed until data goes to / from a board.
 - `docs/` – `PLAN.md` (design, decisions, milestones), `PROTOCOL.md` (app ↔ boat contract),
   `PROJECT.md` (background of the wider boat project, copied from the boat repo).
 
 ## Commands (fill in as they are created)
-- Backend dev: `cd backend && .venv\Scripts\python -m app --sim` (simulated boat).
-- Frontend dev: `cd frontend && npm run dev` (proxies API / WebSocket to the backend).
+- Backend dev: `cd backend && .venv\Scripts\python -m app --sim` (simulated boat, http://127.0.0.1:8765;
+  `--sim-fast 20` for quick missions, `--sim-dropouts` for random range loss).
+- Frontend setup: `cd frontend && npm install` (Node.js 26; restart VS Code if `npm` is not found).
+- Frontend dev: `cd frontend && npm run dev` (http://localhost:5173, proxies API / WebSocket to the backend).
+- Frontend build: `cd frontend && npm run build`; the backend then serves the app itself.
 - Tests: `cd backend && .venv\Scripts\python -m pytest`, `cd frontend && npm test`.
 - Desktop build: see `desktop/README.md`.
+- Firmware build: `cd firmware && pio run` (D1 mini) / `pio run -e nano_esp32`. Upload only when asked.
 
 ## Rules
 
@@ -84,12 +92,16 @@ on the day of the demo and honesty about limits matter more than features, range
   never hidden by a dialog or a page change. The app re-sends it until the boat confirms it,
   and shows clearly whether it was confirmed. While the link is down it shows that the E-stop
   cannot reach the boat.
-- **Arm** and **Start** need an explicit user action with a confirmation step showing what will
-  happen (route, number of waypoints). Never arm or start automatically, never from a timer,
-  never on reconnect.
+- **Arm** is one explicit click, no dialog (only possible with the route on the boat).
+  **Start** is only possible once the boat reports armed, and asks once with a confirmation
+  showing what will happen (route, number of waypoints). **Disarm** is one click and stops the
+  boat at once. Never arm or start automatically, never from a timer, never on reconnect.
+- Avoid pop-ups: the Start confirmation is the only dialog. Refusals and errors are shown
+  inline.
 - The app shows the boat's real arm state as the boat reports it, never what the app last sent.
-- Never connect to the real boat, scan for or pair Bluetooth devices, or send arm / start /
-  E-stop or any other command to hardware from a script or test without asking first. Tests
+- Never connect to the real boat, scan for or pair Bluetooth devices, open a COM port, or send
+  arm / start / E-stop or any other command to hardware from a script or test without asking
+  first. Tests
   use the simulator.
 
 ### Contract with the boat
@@ -97,9 +109,10 @@ on the day of the demo and honesty about limits matter more than features, range
   decided yet.** Do not invent a wire format quietly: propose it in PROTOCOL.md, mark it as a
   proposal, and ask before building on it. Once agreed: change PROTOCOL.md first, then both
   sides; the protocol has a `proto` version, bumped on breaking changes.
-- Transport: Bluetooth LE only (no Wi-Fi). Proposed shape: one "UART-style" service (a write
-  characteristic app → boat, a notify characteristic boat → app) carrying newline-terminated
-  JSON messages with a type field `t`.
+- Transport: Bluetooth LE to the boat (no Wi-Fi). For testing before BLE hardware exists:
+  wired USB serial to the D1 mini, same messages and the same size limits as BLE. Proposed
+  BLE shape: one "UART-style" service (a write characteristic app → boat, a notify
+  characteristic boat → app) carrying newline-terminated JSON messages with a type field `t`.
 - Every command gets an answer (accepted / refused + reason); safety commands are idempotent
   and carry an id so a re-sent E-stop is harmless.
 - BLE packets are small (~20–240 bytes): keep messages compact. Long data (a route, a run's
@@ -140,16 +153,19 @@ on the day of the demo and honesty about limits matter more than features, range
 - You cannot see the hardware. The user tests against the real boat and reports back.
 
 ### Logs and data
-- Every session writes a log file (`logs/log_YYMMDD_hhmmss.txt` or similar): every message from
+- Data lives in `Documents\BoatCompanion\` (`routes\`, `runs\`, `logs\`), `--data-dir` to
+  override; tests use a temp folder (docs/PLAN.md 3.2).
+- Every session writes a log file (`logs/log_YYMMDD_hhmmss.txt`), header line naming the link: every message from
   and to the boat, unchanged, with a PC timestamp, plus link events, user notes and sample
   labels. Flushed per line. These logs are evidence for the report.
-- Routes are saved as GeoJSON files so they can be reloaded and re-sent.
+- Routes (home + waypoints + geofence) are saved as GeoJSON files so they can be reloaded and
+  re-sent. Run data is JSON Lines (same message shapes as the live link).
 - The boat's SD card is the complete record of a run; the app's live log is a partial copy.
   Run data downloaded from the boat (or imported from the SD card) is stored per run.
 - Export: route as GeoJSON / GPX, telemetry and sample results as CSV.
 
 ### Code
-- Readable for students: small modules, type hints in Python, JSDoc / TypeScript types in JS,
+- Readable for students: small modules, type hints in Python, TypeScript types in the frontend,
   comments that explain why. No clever abstractions without a reason.
 - Python: one venv (`backend/.venv`), dependencies pinned in `requirements.txt`.
   JS: `package-lock.json` committed. All JS dependencies bundled by Vite (no CDN at run time).
@@ -165,17 +181,13 @@ on the day of the demo and honesty about limits matter more than features, range
 - Ask before changing anything outside this folder.
 - Never push to GitHub (commit only when asked). I push.
 
-## Open decisions (decide, then record in docs/PLAN.md)
-1. **Protocol** (see Rules → Contract): messages for route upload, arm / disarm / start /
-   E-stop, telemetry, sensor commands and data, run download, errors.
-2. **Boat-side limits while armed and out of range** (e.g. geofence around the route, maximum
-   mission time, return / stop at the last waypoint), since the app cannot reach the boat then.
-3. **What the boat sends for the Sensor page:** the boat library (BacteriaSensor.h, section 5)
-   provides it all: status snapshot, live AS7341 readings (single reads and every phase of a
-   test / calibration), per-run details, LED test, manual reading, gain / test power, the
-   calibration grid and point details. Still to decide: which of these the boat forwards in
-   telemetry vs. on request, and their message shapes.
-4. **Run data format** for download / SD import (compact CSV lines vs. JSON).
-5. **Stretch: bacteria map overlay** on the Runs page: sample points coloured by the boat's
-   answer (cyanobacteria / none / uncertain) and sized by signal, with route and track;
-   optional interpolated layer, labelled as visualisation.
+## Decisions
+Recorded in `docs/PLAN.md` section 4: route = start + waypoints + end + geofence, made with a
+checklist (export / upload only when every check passes); geofence proposed with a margin, then
+edited; the boat enforces the geofence and disarms itself at the end point; sensor data always
+sent in full; JSON Lines run data; wired D1 mini testing; data folder; TypeScript + Vitest.
+The protocol in `docs/PROTOCOL.md` is TEMPORARY (simulator testing only) until M9.
+Still open: the questions in PLAN.md section 9.
+Stretch: bacteria map overlay on the Runs page: sample points coloured by the boat's answer
+(cyanobacteria / none / uncertain) and sized by signal, with route and track; optional
+interpolated layer, labelled as visualisation.

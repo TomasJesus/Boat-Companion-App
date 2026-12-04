@@ -12,6 +12,9 @@
     },
     {
       "path": "desktop"
+    },
+    {
+      "path": "firmware"
     }
   ],
   "settings": {
@@ -20,7 +23,8 @@
   },
   "extensions": {
     "recommendations": [
-      "ms-python.python"
+      "ms-python.python",
+      "platformio.platformio-ide"
     ]
   }
 }

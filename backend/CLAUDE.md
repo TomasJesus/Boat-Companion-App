@@ -3,24 +3,48 @@
 ## Commands (run in this folder, Windows paths; on macOS/Linux use `.venv/bin/python`)
 - Setup: `python -m venv .venv` then `.venv\Scripts\python -m pip install -r requirements.txt`.
 - Run with the simulated boat: `.venv\Scripts\python -m app --sim` (safe to run any time).
-- Real boat: `.venv\Scripts\python -m app`. Uses Bluetooth (scan / connect), so only when asked.
+  Options: `--data-dir PATH` (default `Documents\BoatCompanion`), `--port N` (default 8765),
+  `--sim-fast N` (simulated time N× faster), `--sim-dropouts` (random out-of-range periods).
+  For your own checks always pass `--data-dir <scratchpad>` so no test logs land in Documents.
+- Real boat: not built yet (M11). It will use Bluetooth (scan / connect), so only when asked.
+- Wired D1 mini (testing): opens a COM port, so only when asked. Option names decided in M10.
 - Tests: `.venv\Scripts\python -m pytest` (simulator only, never real hardware).
 
-## Layout (planned, see docs/PLAN.md; not written yet)
-- `app/`: FastAPI app. Entry point (`__main__.py`, `--sim`), REST for routes / runs / logs,
-  the one WebSocket that pushes live data, the session log, serving the built frontend.
-- `boat_link/`: the only code that talks to the boat. Interface: `connect`, `disconnect`,
-  `send(message)`, events `message`, `connected`, `disconnected`, `error`.
-  Implementations: `ble` (bleak) and `sim` (wraps `sim/`).
-- `sim/`: simulated boat (states, arm / start / E-stop rules, refusals, link loss, timing,
-  canned sensor data).
-- `tests/`: pytest. Protocol encode / decode, chunking, safety state machine, simulator.
+## Layout (docs/PLAN.md section 2.1)
+- `protocol.py`: every protocol name, the line limit, encode / decode. TEMPORARY protocol
+  (`temp-1`, docs/PROTOCOL.md) until M9.
+- `app/`: `__main__.py` (command line, uvicorn on 127.0.0.1), `paths.py` (data folder),
+  `session_log.py`, `hub.py` (link <-> log <-> browsers, command ids, auto-reconnect, E-stop
+  re-send, route upload; the browser envelope format is documented at its top), `server.py`
+  (FastAPI: `/api/status`, `/ws`, `POST /api/route/upload`, `POST /api/sim/range`, saved
+  routes `GET /api/routes`, `GET /api/routes/{file}`, `PUT /api/routes/{name}`, the built
+  frontend from `frontend/dist`), `routes_store.py` (route GeoJSON files: safe file names,
+  atomic save, list). Later: REST for runs / logs.
+- `boat_link/`: the only code that talks to the boat. `base.py`: `BoatLink` (`connect`,
+  `disconnect`, `send(message)`, `startup` / `shutdown`; events `LinkConnected`,
+  `LinkDisconnected`, `LinkMessage`, `LinkBadLine`, `LinkError` to listeners).
+  Implementations: `sim.py` (in-process, lines delivered on the next loop turn like a wire);
+  later `serial` (pyserial, wired D1 mini, testing only, same size limits as BLE) and `ble`.
+- `sim/boat.py`: `SimBoat`, the simulated boat. Lines in, lines out: states, arm / start /
+  disarm / E-stop rules and refusals, route upload, drives straight legs, disarms at the end,
+  stops on a geofence breach. `sim/geo.py`: flat-earth geometry. `SimLink.set_in_range()` and
+  `POST /api/sim/range` take it out of range (PLAN.md 2.3).
+- Data folder: `Documents\BoatCompanion\` (platformdirs), `--data-dir` overrides. Tests use
+  `tmp_path`, never the real folder.
+- `tests/`: pytest (`pytest.ini` sets `pythonpath = .` and asyncio auto mode). `conftest.py`
+  has the `sim_link` / `hub` fixtures and helpers (`settle`, `drain`, `log_lines`,
+  `square_route`). Timing-based tests use short timeouts; run the suite a few times after
+  changing the hub.
 
 ## Rules
-- `ble` and `sim` share one interface. The rest of the app must not know which it has.
+- `ble`, `serial` and `sim` share one interface. The rest of the app must not know which it has.
 - Bluetooth I/O never blocks the event loop (async only).
 - Protocol names (message types, fields, commands) live in one module, taken from docs/PROTOCOL.md.
 - Bad or unknown messages go to the log and never crash the app.
+- Anything that can act on the boat (WebSocket, later POST endpoints) checks the `Origin`
+  header against our own pages (`server.local_origins`): any website open in the browser can
+  reach localhost.
+- Reconnecting never sends a command. Nothing arms or starts except an explicit user action.
 - The session log writes every message to and from the boat unchanged, flushed per line.
 - The simulator imitates behaviour; it does not reimplement navigation or detection.
 - Type hints everywhere. New dependencies go in `requirements.txt`, pinned.

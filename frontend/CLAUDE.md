@@ -1,23 +1,39 @@
 # frontend/
 
-## Commands (run in this folder; not set up yet)
-- Setup: `npm install` (`package-lock.json` is committed).
-- Dev: `npm run dev` (Vite; proxies API / WebSocket to the backend on localhost).
-- Tests: `npm test`.
-- Build: `npm run build` -> `dist/`, which the backend serves.
+## Commands (run in this folder)
+- Setup: `npm install` (`package-lock.json` is committed). Node.js 26 is in
+  `C:\Program Files\nodejs`; if `npm` is not found, restart VS Code.
+- Dev: `npm run dev` (Vite on http://localhost:5173; proxies `/api` and `/ws` to the backend
+  on 127.0.0.1:8765, so start the backend with `--sim` first).
+- Tests: `npm test` (Vitest, once) / `npm run test:watch`. Type check: `npm run typecheck`.
+- Build: `npm run build` -> `dist/`, which the backend serves at http://127.0.0.1:8765.
 
-## Layout (planned, see docs/PLAN.md)
-- Pages: Mission (Leaflet map, waypoints, routes, upload, Arm / Start / Disarm, live track),
-  Telemetry, Sensor, Runs.
-- E-STOP lives outside the pages, so it stays visible on every page and above every dialog.
-- One module talks to the backend (REST + WebSocket). Pages never fetch on their own.
+## Layout (docs/PLAN.md 2.4)
+- `src/main.ts`: shell (top bar, pages by URL hash, status bar, 0.5 s tick).
+- `src/api/`: `protocol.ts` (every protocol name; TEMPORARY protocol until M9),
+  `envelopes.ts` (browser <-> backend messages), `connection.ts` (the ONLY module that talks
+  to the backend: WebSocket + REST).
+- `src/state/`: `store.ts` (pure reducer), `stale.ts`, `rules.ts` (button and view rules).
+- `src/route/`: plan model, geometry, checks, geofence proposal, GeoJSON / GPX.
+- `src/ui/`: `dom.ts` (`h()` element builder, no framework), `help.ts` ("?" tips), top bar
+  with E-STOP, status bar, number formatting.
+- `src/pages/`: `mission/` (map, Plan / Live panels, waypoint table, Start dialog) and
+  placeholders for Telemetry (M5), Sensor (M6), Runs (M7).
+- Tests sit next to the code (`*.test.ts`); shared test data in `src/test/fixtures.ts`.
 
 ## Rules
 - Firefox / Zen first, then Chrome and Edge.
 - No browser hardware APIs (Web Bluetooth, Web Serial, WebUSB, WebHID).
-- All dependencies bundled by Vite; no CDN at run time.
+- All dependencies bundled by Vite; no CDN at run time (fonts come from `@fontsource`).
 - OSM tiles with "© OpenStreetMap contributors"; never prefetch tiles. The map must work
-  without tiles (route, boat, samples still drawn).
+  without tiles (route, boat, samples still drawn): only vector layers and div icons.
+- E-STOP lives in the top bar, outside the pages: visible on every page; the only dialog
+  (Start) covers the page area, never the top bar.
 - Show the boat's reported arm state, never what the app last sent. Mark stale data clearly.
+- Safety decisions (when Upload / Arm / Start / Disarm are possible, the view switch) live in
+  `state/rules.ts` as pure, tested functions.
+- No pop-ups except the Start confirmation; refusals and errors are inline. Little text on
+  screen; explanations go behind a `help()` "?".
 - The app displays, the boat decides: no computing, filtering or judging of sensor data.
-- JSDoc or TypeScript types.
+- TypeScript, strict. Unit tests with Vitest; DOM tests use the jsdom environment
+  (`// @vitest-environment jsdom` at the top of the file).

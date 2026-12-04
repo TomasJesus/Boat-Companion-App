@@ -1,56 +1,361 @@
 # Plan: boat companion app
 
-> **Status: skeleton, 4 December 2026.** Only what CLAUDE.md already states is filled in. When
-> a decision is made, record it here so this file stays the current picture, not a history.
+> **Status: working plan, 4 December 2026.** Written while the code is being started. Anything
+> here (structure, names, milestones) should change when real work shows a better way. When a
+> decision is made or changes, update this file so it stays the current picture, not a history.
 > Background on the wider boat project is in `docs/PROJECT.md`; the app ↔ boat contract is
-> `docs/PROTOCOL.md`.
+> `docs/PROTOCOL.md` (currently a **temporary, testing-only** protocol, see 4.1).
 
 ## 1. Goal and scope
 
 A desktop app (web UI + local Python backend) for the autonomous water-sampling boat: plan a
-route, upload it, arm / start / E-stop, watch live telemetry in Bluetooth range, calibrate and
-diagnose the bacteria sensor, review a run afterwards. A proof of concept for the student
-project, not a product.
+route, upload it, arm / start / E-stop, watch live telemetry in range, calibrate and diagnose
+the bacteria sensor, review a run afterwards. A proof of concept for the student project, not
+a product.
+
+**First phase: the interface, against the simulator only.** No hardware. The microcontroller
+only comes in when data has to go to / from a real board (milestone M10+).
 
 ## 2. Architecture
 
 See the diagram in `CLAUDE.md`. Browser ↔ FastAPI backend on localhost (HTTP + one
-WebSocket) ↔ boat over Bluetooth LE (`backend/boat_link/`, or `backend/sim/` with `--sim`).
+WebSocket) ↔ boat through `backend/boat_link/`, which has three implementations behind one
+interface:
+
+| Implementation | Talks to | Used for |
+|---|---|---|
+| `sim` | `backend/sim/` (simulated boat, in-process) | development, tests, demos. Built first |
+| `serial` | D1 mini over USB (pyserial) | **testing only**: real hardware before BLE |
+| `ble` | the boat over Bluetooth LE (bleak) | the real thing: ESP32-S3 dev board, then the Nano ESP32 |
+
+The rest of the backend and the frontend never know which one is in use.
+
+### 2.1 Backend modules (M1)
+
+```
+backend/
+  protocol.py          message names, size limit, encode / decode (docs/PROTOCOL.md)
+  app/
+    __main__.py        command line: --sim, --data-dir, --port; starts uvicorn on 127.0.0.1
+    paths.py           the data folder and its subfolders
+    session_log.py     the session log file
+    hub.py             joins the boat link and the browser(s): logs every line, forwards
+                       boat messages to the WebSocket, sends commands, reconnects the link
+    routes_store.py    saved routes: GeoJSON files in the routes folder (M4)
+    server.py          FastAPI app: /api/status, /ws, route upload, saved routes
+                       (GET /api/routes, GET / PUT /api/routes/{name}), the built frontend;
+                       later the runs REST
+  boat_link/
+    base.py            BoatLink: connect / disconnect / send + events (message, connected,
+                       disconnected, error); shared line decoding
+    sim.py             SimLink: passes encoded lines to and from sim.SimBoat (as on a wire)
+  sim/
+    boat.py            SimBoat: the simulated boat (states, rules, route, driving, geofence)
+    geo.py             flat-earth geometry for the simulator (distance, bearing, inside)
+  tests/
+```
+
+The browser ↔ backend WebSocket messages are **not** the boat protocol. They wrap it: the
+backend forwards each boat message with its raw line and a PC timestamp, plus link state
+events; the browser sends commands, and the backend adds the command id before sending. The
+envelope list is at the top of `backend/app/hub.py`. Route upload is a REST call
+(`POST /api/route/upload`) that returns the final result; its progress also goes out over the
+WebSocket. After a successful upload the backend keeps that route and sends it to the browsers
+(`boat_route` envelope, also in `/api/status`), so the Live view can draw the route that is
+really on the boat and the Plan view can tell whether the plan on screen is that route (its
+id is also in the boat's telemetry). It is forgotten when the backend restarts: the app then
+asks for a new upload before Arm.
+
+### 2.2 E-stop in the backend (M2)
+
+The backend, not the page, owns the E-stop, so it keeps going if the page is closed or
+reloaded. One press: a new command id, sent every 0.5 s (same id) until the boat acknowledges
+it. States pushed to every browser: `sending` → `confirmed`; `unreachable` while the link is
+down (the press is kept and goes out the moment the link is back). Pressing again while
+unconfirmed sends it again at once. A confirmed E-stop stays shown until the boat reports it
+is armed again. E-stop is never refused by the backend, not even with the link down.
+
+### 2.3 Simulator controls (for testing)
+
+- `--sim-fast N`: simulated time runs N× faster (a 300 m route takes 10 s at `--sim-fast 20`).
+- `--sim-dropouts`: the boat goes out of range by itself now and then (45–120 s in range,
+  5–15 s out).
+- `POST /api/sim/range {"in_range": false}`: take the boat out of range (and back) by hand.
+- When a route is stored, the simulated boat is put at its start point (as if carried there).
+- On a geofence breach the simulated boat stops and disarms (a guess: the real boat decides).
+
+### 2.4 Frontend modules (M3, M4)
+
+```
+frontend/src/
+  main.ts              shell: top bar, pages by URL hash (#mission …), status bar, 0.5 s tick
+  styles.css           the look (PLAN.md 4.9): tokens, bevels, panels, buttons, E-STOP
+  api/                 protocol.ts (protocol names, TEMPORARY), envelopes.ts (browser <->
+                       backend messages), connection.ts (the only module that talks to the
+                       backend: WebSocket with auto-reconnect, commands + answers, REST)
+  state/               store.ts (app state from envelopes, pure reducer), stale.ts (3 s),
+                       rules.ts (when Upload / Arm / Start / Disarm are possible, view switch,
+                       E-STOP label): pure functions with tests
+  route/               the route editor's logic: model.ts (plan + edits), geo.ts, checks.ts,
+                       fence.ts (geofence proposal), files.ts (GeoJSON / GPX)
+  ui/                  dom.ts (tiny element builder, no framework), help.ts ("?" tips),
+                       topbar.ts (tabs, boat chips, E-STOP), statusbar.ts, format.ts
+  pages/               page.ts (interface), placeholder.ts (Telemetry / Sensor / Runs for now),
+                       mission/ (index, editor = plan + undo + browser copy, mapview (Leaflet),
+                       planpanel, wptable, livepanel, startdialog)
+```
+
+No UI framework: the views are small classes that build their elements once and update them
+from the store. The plan being edited is kept in the browser (localStorage) so a reload loses
+nothing; Save writes it to the routes folder. Fonts (Chakra Petch, Share Tech Mono) come from
+npm (`@fontsource`) and are bundled, so they also work without internet.
 
 ## 3. Technology choices
 
 | Part | Choice | Status |
 |---|---|---|
-| Backend | Python 3.11+, FastAPI, uvicorn | decided |
+| Backend | Python 3.11+ (dev PC: 3.13), FastAPI, uvicorn | decided |
 | Bluetooth LE | bleak | decided |
-| Frontend build | Vite | decided |
-| Map | Leaflet + online OSM tiles | decided |
+| Wired test link | pyserial | decided |
+| Frontend | TypeScript, built with Vite | decided |
+| Map | Leaflet 1.9 + online OSM tiles | decided |
+| Frontend tests | Vitest (+ jsdom for DOM tests) | decided, see 3.1 |
+| Backend tests | pytest (+ pytest-asyncio, httpx2 for FastAPI's TestClient) | decided |
+| Data folder | `Documents\BoatCompanion\` | decided, see 3.2 |
+| Run data format | JSON Lines | decided, see 4.5 |
 | Packaging | PyInstaller | decided |
-| Frontend language | JavaScript or TypeScript | open |
-| Frontend test runner | | open |
-| Where logs / routes / runs are stored (dev and in the executable) | | open |
+| Firmware | PlatformIO, Arduino framework (`firmware/`) | decided |
+| Test board (wired) | Wemos D1 mini clone (ESP8266, same as the sensor rig). No Bluetooth | decided |
+| Test board (BLE) | an ESP32-S3 dev board (bought; exact module still to check, section 9) | decided |
+| Final board | Arduino Nano ESP32 (ESP32-S3), Bluetooth LE | decided |
 
-## 4. Open decisions
+### 3.1 Why Vitest
 
-| # | Decision | Status |
+- It **is** the Vite pipeline: tests compile TypeScript exactly like the app does, with the
+  same config. Jest needs a second TypeScript setup (ts-jest or Babel) and its ES-module
+  support is still awkward.
+- Same `describe` / `it` / `expect` API as Jest, so examples and students' experience carry over.
+- jsdom gives a fake DOM for the few UI pieces worth unit-testing (the E-STOP button's
+  re-send / confirmed states, stale-data marking, the route checklist) without a browser.
+- What it does not do: run a real browser. Most frontend logic worth testing is plain
+  TypeScript (message handling, route checks, geofence proposal, timers). The real-browser
+  check is manual, Firefox first. Playwright (which drives Firefox) can be added later for a
+  few end-to-end smoke tests if that gets tedious.
+
+### 3.2 Where the data lives
+
+`Documents\BoatCompanion\` (found with `platformdirs.user_documents_dir()`, which follows a
+OneDrive-redirected Documents folder), with `--data-dir <path>` to override it:
+
+```
+Documents\BoatCompanion\
+  routes\<name>.geojson
+  runs\<run id>\        run data (JSON Lines), metadata, exports
+  logs\log_YYMMDD_hhmmss.txt
+```
+
+These files are the user's work (routes to reload, runs and logs as evidence for the report,
+exports for a spreadsheet), so they go where the user looks and backups reach, not in hidden
+AppData. The same folder is used from source and from the executable. App-only settings, if
+ever needed, go in `%LOCALAPPDATA%\BoatCompanion\`. Tests always use a temporary folder.
+
+### 3.3 Session log format
+
+One file per backend start, like the sensor rig's console log. A few `#` header lines (app
+version, protocol, **which link: sim / serial / ble**, column names), then one line per event:
+
+```
+<PC time, UTC ISO 8601>  TAB  <sample label>  TAB  <kind>  TAB  <text>
+```
+
+Kinds: `RX` (a line from the boat, unchanged), `TX` (a line sent to the boat, unchanged),
+`INFO` (link and app events), `WARN` (bad or unknown data), `NOTE` (user note), `LABEL`
+(sample label set). Flushed after every line. Simulator sessions are marked in the header, so
+they are never mistaken for real ones.
+
+## 4. Decisions
+
+### 4.1 Protocol: temporary for now
+
+The real protocol is agreed later, before any hardware link (M9). Until then
+`docs/PROTOCOL.md` holds a **temporary protocol, for testing with the simulator only**
+(`proto` = `"temp-1"`), clearly marked as such. All message names live in `backend/protocol.py`
+(and later one TypeScript module), so replacing it touches few places. When the real protocol
+is agreed, the temporary one is deleted, not extended.
+
+### 4.2 Route: start, end, waypoints, geofence
+
+- A **route** = **start** point + ordered **waypoints** + **end** point + **geofence**
+  polygon. The boat drives start → waypoints → end. All of it is made in the app, saved in one
+  GeoJSON file and uploaded together.
+- **End of mission:** the boat goes to the end point, **disarms itself**, and sends the rest
+  of the run data if the app is in range and has not received everything yet.
+- **No maximum mission time.**
+- The boat stores the geofence and **enforces it itself**, also when out of range. What it
+  does on a breach is the boat's decision (probably stop); the app only shows what the boat
+  reports.
+- Arm is one click without a dialog (UI concept v3). The Start confirmation shows the route
+  name, number of waypoints, distance, geofence and what happens at the end.
+
+### 4.3 Making a route: checklist and checks
+
+The Mission page shows a checklist. The order is a recommendation; the user can jump between
+steps at any time:
+
+1. **Start and end point**: click to place, drag to move.
+2. **Route**: add, drag, insert and delete waypoints.
+3. **Geofence**: "Propose" makes one automatically from the route with a margin (default
+   20 m, adjustable); the user then edits it: drag corners, add corners (drag the midpoint
+   handle of an edge), delete corners. The proposal is the convex hull of start, waypoints and
+   end, pushed outwards by the margin. That is simple and always valid; it may include land,
+   which the user cuts away by editing.
+
+Each step shows a tick when its checks pass. **Export (GeoJSON / GPX) and upload stay disabled
+until every check passes**; the failed checks are listed in plain words. Saving an unfinished
+route as a draft is allowed, so work is never lost.
+
+Checks (geometry of the user's own route only; no land / water check):
+
+- start and end are set; at least one waypoint;
+- the geofence has at least 3 corners and its edges do not cross each other;
+- start, end and every waypoint are inside the geofence;
+- every leg (start → waypoint 1 → … → end) stays inside the geofence (does not cross an edge);
+- no two consecutive points are the same point;
+- within the limits of the protocol (maximum number of waypoints and geofence corners).
+
+These checks live in one TypeScript module with unit tests. The boat should refuse a route
+that fails the same checks (its own decision).
+
+### 4.4 Sensor data
+
+- The boat **always sends all sensor data**: every reading, test result, detection result with
+  its per-run details, calibration status and points. The app logs all of it.
+- The Sensor page commands (LED test, single reading, test run, calibration, gain / test
+  power) do not change *what* is sent. They make the boat **measure when asked** instead of
+  deciding by itself when to measure. The resulting data arrives the same way as always.
+- Some sensor messages are large (bench `detect` lines are up to 1536 bytes), more than one BLE
+  packet. The real protocol must split long messages (section 9).
+
+### 4.5 Run data format: JSON Lines
+
+Run data (downloaded from the boat or imported from the SD card) is **JSON Lines**: one JSON
+object per line, with the same type field `t` and the same message shapes as the live link.
+
+- One parser for live telemetry, run download and SD import; the session log already holds
+  the same lines.
+- A run mixes record types (positions, state changes, readings, detection results with nested
+  per-run details, events). CSV would need one wide table full of empty cells, or several files.
+- Self-describing: a new field does not break old files, and one damaged line is skipped
+  without losing the rest.
+- The boat side already writes JSON lines on the sensor bench (`snprintf` into a buffer).
+- Cost: roughly 2–3× larger than CSV. A 30-minute run is a few hundred kB: nothing on an SD
+  card, and it should download over BLE in well under a few minutes (to be measured).
+- CSV stays the **export** format (CLAUDE.md), made by the app from the JSON Lines file.
+
+### 4.6 Bacteria map overlay
+
+Stretch goal, after the core pages work. Developed against simulated runs until real data exists.
+
+### 4.7 Wired test link (D1 mini)
+
+The D1 mini (ESP8266) has no Bluetooth, so hardware tests start **wired**: `boat_link/serial`
+over USB, same newline-terminated JSON messages as BLE.
+
+- The serial link enforces the **same message size limits as BLE**, so nothing works wired
+  that would fail over BLE.
+- It is a test link only. The real boat link is BLE.
+- Opening a COM port counts as talking to hardware: only when the user asks.
+
+### 4.8 `firmware/`
+
+For now: a stand-in boat on the D1 mini for wired tests (M10). With the ESP32-S3 dev board: a
+**link library** for the boat firmware (BLE service, framing, chunking), like the
+BacteriaSensor library in the sensor rig, tested on the dev board and then used on the Nano
+ESP32 (M11).
+
+### 4.9 User interface (concept v3, `docs/ui-concept/`)
+
+- **Look:** dark by default (the map stays light), laid out like ground-control software
+  (big map, instrument panel with large coloured numbers, page buttons in the toolbar), with
+  a classic-Windows touch (square corners, bevels, caption bars, group boxes, status bar,
+  Tahoma). Yellow = ARMED / Arm; purple `#9C00FF` is the third colour (selection, active page,
+  caption bars, the boat's track).
+- **Mission has two views:** Plan (route, checklist, waypoint table, upload, Arm) and Live
+  (instruments, Start, Disarm, track, messages). The view follows the arm state the boat
+  reports: it switches to Live when the boat reports ARMED. A small switch in the panel
+  caption changes the view by hand (not the intended way, so it is kept out of the way).
+  Proposal (not confirmed yet, built this way in M4): after disarm, E-stop or the end of the
+  mission it stays in Live (to keep showing where the boat is) until the user switches back.
+- **Arm** = one click, no dialog. **Start** = only after arming, one confirmation dialog.
+  **Disarm** = one click, stops the boat at once. No other pop-ups: refusals and errors are
+  shown inline.
+- **Little text:** screens show labels and values; explanations sit behind small "?" buttons
+  that show a short tooltip on hover or click.
+
+## 5. Route file (GeoJSON, draft)
+
+One `FeatureCollection` per route, with a `role` property on each feature:
+
+| Feature | Geometry | Notes |
 |---|---|---|
-| 1 | Protocol (route upload, arm / disarm / start / E-stop, telemetry, sensor, run download, errors) | open |
-| 2 | Boat-side limits while armed and out of range (geofence, max mission time, end behaviour) | open |
-| 3 | What the boat sends for the Sensor page, in telemetry vs. on request | open |
-| 4 | Run data format (CSV lines vs. JSON) | open |
-| 5 | Stretch: bacteria map overlay on the Runs page | open |
+| `start` | `Point` | where the mission starts |
+| `waypoints` | `LineString` | ordered; the coordinates are the waypoints |
+| `end` | `Point` | where the boat finishes and disarms |
+| `geofence` | `Polygon` | the boat must stay inside |
 
-## 5. Milestones
+Plus route-level properties: name, created time, geofence margin, `draft: true` while checks
+fail. GeoJSON uses `[lon, lat]` order; the app uses `lat` / `lon` names everywhere else. GPX
+export writes start, waypoints and end as a route.
 
-Not written yet.
+## 6. Milestones
 
-## 6. Testing
+| # | Milestone | Needs hardware |
+|---|---|---|
+| M0 | Workspace, tools, dependencies | no (done) |
+| M1 | Backend skeleton: `--sim`, data folder, session log, hub, WebSocket, `/api/status`, `boat_link` interface + `sim`, minimal SimBoat (hello, telemetry, ping), tests | no (done) |
+| M2 | Simulator: states, arm / start / disarm / E-stop rules, refusals, route upload, follows the route, disarms at the end, geofence stop, link loss; E-stop re-send and route upload in the backend | no (done) |
+| M3 | Frontend shell: pages, connection status, E-STOP bar (re-send state, confirmed / unreachable), stale marking | no (done) |
+| M4 | Mission page: map, checklist (start / end, route, geofence proposal + editing), checks, save / load / export, upload, Plan / Live views (switch on ARMED), Arm (one click), Start confirmation, Disarm, live track | no (done) |
+| M5 | Telemetry page | no |
+| M6 | Sensor page + canned sensor data in the simulator | no |
+| M7 | Runs page: download (sim), completeness check, review on map, SD import, export GeoJSON / GPX / CSV | no |
+| M8 | Desktop executable | no |
+| M9 | Real protocol v1 agreed in `PROTOCOL.md`; temporary protocol removed; simulator updated | no |
+| M10 | Wired link: `boat_link/serial` + D1 mini stand-in firmware | D1 mini |
+| M11 | BLE: link library on the ESP32-S3 dev board, `boat_link/ble` | ESP32-S3 |
+| M12 | Stretch: bacteria map overlay | no |
 
-Automated (simulator only): protocol encode / decode, chunking and completeness checks, the
-safety state machine (disarmed at boot, arm before start, E-stop re-send), the simulator.
-Manual: every feature in Firefox first; the real boat is tested by the user.
+The executable (M8) can move earlier if a demo needs it.
 
-## 7. Known limits
+## 7. Testing
 
-- No offline maps: at the lake the map background may be missing.
-- Bluetooth range only; out of range the app cannot reach the boat (including E-stop).
+- **Backend (pytest), simulator only:** protocol encode / decode and limits, session log,
+  chunking and completeness checks, the safety state machine (disarmed at boot, arm before
+  start, E-stop re-send, disarm at the end), the simulator, the hub and WebSocket.
+- **Frontend (Vitest):** message handling, route checks, geofence proposal, E-STOP states,
+  stale timers.
+- **Manual:** every feature in Firefox / Zen first, then Chrome and Edge.
+- **Hardware:** the user tests on real boards and reports back.
+
+## 8. Known pitfalls
+
+- Opening the D1 mini's COM port can **reset the board** (DTR / RTS auto-reset), so it reboots
+  disarmed. Harmless for a test board; never something the app does on its own.
+- A terminal or VS Code window opened before Node.js was installed does not see `node` / `npm`:
+  restart VS Code.
+- TypeScript 7 is the new native compiler. If an editor feature or tool misbehaves with it,
+  pinning TypeScript 5.x is the fallback.
+- No offline maps: at the lake the map background may be missing; everything else must still work.
+- Bluetooth range only: out of range the app cannot reach the boat, including E-stop. That is
+  why the geofence and the end-of-mission behaviour live on the boat.
+- Any web page open in the browser can reach `localhost`, and browsers do not apply CORS to
+  WebSockets. So the backend checks the `Origin` of every connection that can act on the
+  boat (our own pages and the Vite dev server only); tests and scripts send no Origin.
+- The simulated boat's first telemetry goes out before the link is up and is lost, as over a
+  real radio; the first telemetry the app sees comes one period later.
+
+## 9. Open questions
+
+1. **Splitting long messages** (sensor `detect`, calibration grid) over BLE: part of protocol v1.
+2. **Which ESP32-S3 module** the new dev board has (printed on the metal shield, e.g.
+   `ESP32-S3-WROOM-1 N16R8`): sets the flash size / PSRAM in `platformio.ini`.

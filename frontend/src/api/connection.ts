@@ -1,0 +1,156 @@
+// The one module that talks to the backend: the live WebSocket and the REST calls.
+// Pages never fetch on their own; they call these functions.
+
+import type { BoatRoute, Envelope } from "./envelopes";
+import { isAck, type Command } from "./protocol";
+import type { Store } from "../state/store";
+
+const RECONNECT_MS = 1000;
+const ANSWER_TIMEOUT_MS = 5000;
+
+/** The outcome of one command: the boat's answer, or why it never got one. */
+export interface CommandResult {
+  ok: boolean;
+  why?: string; // the boat's "why" (refused) or the app's reason (not sent / no answer)
+  notSent?: boolean; // true when it never reached the boat
+}
+
+interface Pending {
+  resolve: (result: CommandResult) => void;
+  timer: ReturnType<typeof setTimeout>;
+  id: number | null; // known once the backend has sent it
+}
+
+export class Connection {
+  private socket: WebSocket | null = null;
+  private nextRef = 1;
+  private pending = new Map<string, Pending>(); // by our reference
+  private stopped = false;
+
+  constructor(private store: Store, private url = defaultUrl()) {}
+
+  start(): void {
+    this.stopped = false;
+    this.open();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.socket?.close();
+  }
+
+  private open(): void {
+    this.store.setSocket("connecting");
+    const socket = new WebSocket(this.url);
+    this.socket = socket;
+    socket.onopen = () => this.store.setSocket("open");
+    socket.onmessage = (event) => {
+      let env: Envelope;
+      try {
+        env = JSON.parse(String(event.data)) as Envelope;
+      } catch {
+        console.warn("unreadable message from the backend", event.data);
+        return; // bad messages never crash the app
+      }
+      this.handle(env);
+    };
+    socket.onclose = () => {
+      this.socket = null;
+      this.store.setSocket("closed");
+      this.failAll("the app lost its backend");
+      if (!this.stopped) setTimeout(() => this.open(), RECONNECT_MS);
+    };
+  }
+
+  /** Feed one envelope (public for tests). */
+  handle(env: Envelope): void {
+    if (env.kind === "cmd_sent") {
+      const p = env.ref ? this.pending.get(env.ref) : undefined;
+      if (p) p.id = env.id;
+    } else if (env.kind === "cmd_failed") {
+      if (env.ref) this.finish(env.ref, { ok: false, why: env.why, notSent: true });
+    } else if (env.kind === "rx" && isAck(env.msg)) {
+      for (const [ref, p] of this.pending) {
+        if (p.id !== null && p.id === env.msg.id) {
+          this.finish(ref, { ok: env.msg.ok, why: env.msg.why });
+        }
+      }
+    }
+    this.store.apply(env);
+  }
+
+  /** Ask the backend to send a command; resolves with the boat's answer. */
+  command(t: Command): Promise<CommandResult> {
+    const ref = "c" + this.nextRef++;
+    return new Promise((resolve) => {
+      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+        resolve({ ok: false, why: "the app is not connected to its backend", notSent: true });
+        return;
+      }
+      const timer = setTimeout(() => this.finish(ref, { ok: false, why: "no answer from the boat" }), ANSWER_TIMEOUT_MS);
+      this.pending.set(ref, { resolve, timer, id: null });
+      this.socket.send(JSON.stringify({ kind: "cmd", t, ref }));
+    });
+  }
+
+  /** E-STOP: the backend owns the re-sending; the result is shown from the "estop" state. */
+  estop(): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify({ kind: "cmd", t: "estop" }));
+    return true;
+  }
+
+  private finish(ref: string, result: CommandResult): void {
+    const p = this.pending.get(ref);
+    if (!p) return;
+    clearTimeout(p.timer);
+    this.pending.delete(ref);
+    p.resolve(result);
+  }
+
+  private failAll(why: string): void {
+    for (const ref of [...this.pending.keys()]) this.finish(ref, { ok: false, why, notSent: true });
+  }
+}
+
+function defaultUrl(): string {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  return `${scheme}://${location.host}/ws`;
+}
+
+// ---- REST ----
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("the app's backend is not reachable");
+  }
+  const data: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = data && typeof data === "object" && "detail" in data ? String((data as { detail: unknown }).detail) : response.statusText;
+    throw new Error(detail);
+  }
+  return data as T;
+}
+
+export interface RouteFileInfo {
+  file: string;
+  name: string;
+  modified_ms: number;
+  draft: boolean | null;
+  unreadable?: boolean;
+}
+
+export const api = {
+  listRoutes: () => call<{ routes: RouteFileInfo[] }>("GET", "/api/routes").then((r) => r.routes),
+  loadRoute: (file: string) => call<unknown>("GET", "/api/routes/" + encodeURIComponent(file)),
+  saveRoute: (name: string, geojson: unknown) => call<{ file: string }>("PUT", "/api/routes/" + encodeURIComponent(name), geojson),
+  uploadRoute: (route: Omit<BoatRoute, "id">) => call<{ ok: boolean; route: string; why?: string }>("POST", "/api/route/upload", route),
+  simRange: (inRange: boolean) => call<{ in_range: boolean }>("POST", "/api/sim/range", { in_range: inRange }),
+};

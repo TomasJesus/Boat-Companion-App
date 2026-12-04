@@ -1,5 +1,23 @@
-# Pin exact versions (==) when the venv is first created (pip freeze), then keep them pinned.
-fastapi
-uvicorn[standard]
-bleak
-pytest
+# Backend dependencies, pinned. One venv: backend/.venv (see backend/CLAUDE.md).
+# To upgrade: change a pin here, reinstall, run the tests.
+
+# Web server: REST + the live WebSocket, serves the built frontend
+fastapi==0.165.1
+uvicorn[standard]==0.55.0
+# File uploads (importing an SD-card log file)
+python-multipart==0.0.34
+# Where routes / runs / logs live (Documents\BoatCompanion, see docs/PLAN.md)
+platformdirs==4.14.9
+
+# Bluetooth LE to the boat (boat_link/ble)
+bleak==3.1.0
+# Wired USB serial to the D1 mini test board (boat_link/serial, testing only)
+pyserial==3.5
+
+# Tests (httpx2 is needed by FastAPI's TestClient; pytest-asyncio for async tests)
+pytest==9.2.0
+pytest-asyncio==1.5.0
+httpx2==2.18.0
+
+# Desktop executable (desktop/)
+pyinstaller==6.22.3

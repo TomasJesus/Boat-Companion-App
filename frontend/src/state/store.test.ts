@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import { rxTel, statusEnv } from "../test/fixtures";
+import { MAX_MESSAGES, initialState, reduce, Store, type AppState } from "./store";
+
+function apply(state: AppState, ...envs: Parameters<typeof reduce>[1][]): AppState {
+  return envs.reduce(reduce, state);
+}
+
+describe("store", () => {
+  it("starts with nothing known about the boat", () => {
+    const s = initialState();
+    expect(s.tel).toBeNull();
+    expect(s.linkConnected).toBe(false);
+    expect(s.estop.state).toBe("idle");
+  });
+
+  it("takes the link and boat state from a status envelope", () => {
+    const s = reduce(initialState(), statusEnv(true));
+    expect(s.linkKind).toBe("sim");
+    expect(s.linkConnected).toBe(true);
+    expect(s.simInRange).toBe(true);
+  });
+
+  it("shows the arm state the boat reports, and counts messages", () => {
+    const s = apply(initialState(), rxTel(1000, { arm: "armed", mode: "ready" }));
+    expect(s.tel?.arm).toBe("armed");
+    expect(s.telPcMs).toBe(1000);
+    expect(s.rx).toBe(1);
+    expect(s.messages[0].kind).toBe("RX");
+  });
+
+  it("does not take an arm command as the arm state", () => {
+    const s = apply(initialState(), rxTel(1000), { kind: "tx", pc_ms: 1001, line: '{"t":"arm","id":1}', msg: { t: "arm", id: 1 } });
+    expect(s.tel?.arm).toBe("disarmed");
+    expect(s.tx).toBe(1);
+  });
+
+  it("collects the track only on a mission and restarts it on 'started'", () => {
+    let s = apply(initialState(), rxTel(1, { lat: 1, lon: 1, mode: "ready" }));
+    expect(s.track).toEqual([]);
+    s = apply(s, { kind: "rx", pc_ms: 2, line: "", msg: { t: "event", ms: 2, what: "started" } });
+    expect(s.missionStartPcMs).toBe(2);
+    expect(s.track).toEqual([[1, 1]]);
+    s = apply(s, rxTel(3, { lat: 2, lon: 2, mode: "mission" }), rxTel(4, { lat: 2, lon: 2, mode: "mission" }), rxTel(5, { lat: 3, lon: 3, mode: "mission" }));
+    expect(s.track).toEqual([[1, 1], [2, 2], [3, 3]]); // repeated positions are not added
+  });
+
+  it("keeps only the newest messages", () => {
+    let s = initialState();
+    for (let i = 0; i < MAX_MESSAGES + 10; i++) s = reduce(s, { kind: "bad_rx", pc_ms: i, line: "x" + i, problem: "?" });
+    expect(s.messages).toHaveLength(MAX_MESSAGES);
+    expect(s.messages[s.messages.length - 1].text).toBe("x" + (MAX_MESSAGES + 9));
+    expect(s.bad).toBe(MAX_MESSAGES + 10);
+  });
+
+  it("follows the E-STOP, upload and route on the boat", () => {
+    const s = apply(initialState(),
+      { kind: "estop", pc_ms: 1, state: "sending", id: 7, attempts: 2, since_ms: null },
+      { kind: "upload", pc_ms: 2, route: "r1", state: "sending", done: 1, total: 3, why: null },
+      { kind: "boat_route", pc_ms: 3, route: { id: "r1", start: [1, 1], wp: [[2, 2]], end: [3, 3], fence: [] } });
+    expect(s.estop).toEqual({ state: "sending", id: 7, attempts: 2, since_ms: null });
+    expect(s.upload?.done).toBe(1);
+    expect(s.boatRoute?.id).toBe("r1");
+  });
+
+  it("logs link changes", () => {
+    const s = reduce(initialState(), { kind: "link", pc_ms: 1, connected: false, text: "out of range" });
+    expect(s.linkConnected).toBe(false);
+    expect(s.messages[0]).toMatchObject({ kind: "INFO", text: "disconnected: out of range" });
+  });
+
+  it("tells subscribers at once and on every change", () => {
+    const store = new Store();
+    const seen: string[] = [];
+    const stop = store.subscribe((s) => seen.push(s.socket));
+    store.setSocket("open");
+    store.setSocket("open"); // no change, no call
+    stop();
+    store.setSocket("closed");
+    expect(seen).toEqual(["connecting", "open"]);
+  });
+});

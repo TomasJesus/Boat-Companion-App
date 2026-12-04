@@ -1,0 +1,445 @@
+"""The hub joins the boat link, the session log and the browser connections.
+
+- Every line to and from the boat goes into the session log, unchanged, the moment it passes.
+- Every boat message and link event is forwarded to every connected browser.
+- Commands from a browser get a command id here and go to the boat.
+- E-stop: sent again every ESTOP_RESEND seconds (same id) until the boat confirms it, also
+  across link drops; while the link is down the browsers are told it cannot reach the boat.
+- Route upload: route_begin, the chunks, route_end, each one waiting for its ack.
+- The link is (re)connected automatically. Reconnecting never sends a command to the boat on
+  its own; the only thing re-sent after a reconnect is an E-stop the user already pressed and
+  the boat has not confirmed yet. Nothing is ever armed or started except by a user action.
+
+Browser <-> backend messages ("envelopes", JSON objects with a "kind") are NOT the boat
+protocol; they carry it. Backend -> browser:
+
+    status      snapshot on connect: link, log file, last hello / telemetry, E-stop, upload
+    rx          a boat message:      pc_ms, line (unchanged), msg
+    bad_rx      an unusable line:    pc_ms, line, problem
+    tx          a line sent:         pc_ms, line, msg
+    link        link up / down:      pc_ms, connected, text
+    link_error  a link problem:      pc_ms, text
+    estop       E-stop progress:     pc_ms, state, id, attempts, since_ms
+                state: idle | sending | unreachable | confirmed
+    upload      route upload:        pc_ms, route, state, done, total, why
+                state: sending | ok | refused | failed
+    boat_route  after an upload ok:  pc_ms, route = {id, start, wp, end, fence} as stored
+                (the route this backend last put on the boat; "tel" says which id the
+                boat really holds)
+    cmd_sent    to the sender only:  ref (the browser's own reference), id, t
+    cmd_failed  to the sender only:  ref, t, why
+    error       to the sender only:  why (the browser sent something unusable)
+
+Browser -> backend:
+
+    cmd    t (a command from BROWSER_COMMANDS), optional ref
+    note   text  (written to the log as NOTE)
+    label  text  (sample label, written to the log; never sent to the boat)
+
+Route uploads come in over REST (server.py), because they return one final result.
+"""
+
+import asyncio
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import protocol as p
+from app import __version__
+from app.session_log import SessionLog
+from boat_link import (
+    BoatLink,
+    LinkBadLine,
+    LinkConnected,
+    LinkDisconnected,
+    LinkError,
+    LinkEvent,
+    LinkMessage,
+)
+
+# Commands a browser may send directly. Route upload is done by the backend itself.
+BROWSER_COMMANDS = frozenset({p.HELLO, p.PING, p.ARM, p.START, p.DISARM, p.ESTOP})
+
+ESTOP_RESEND = 0.5  # seconds between E-stop sends until the boat confirms
+ACK_TIMEOUT = 2.0  # seconds to wait for the ack of one upload command
+UPLOAD_ATTEMPTS = 3  # sends of one upload command (same id) before giving up
+REPORT_EVERY = 15  # report every 15th failed connect attempt (~30 s at the default delay)
+
+# E-stop states shown to the user.
+ESTOP_IDLE = "idle"
+ESTOP_SENDING = "sending"  # sent, not confirmed yet
+ESTOP_UNREACHABLE = "unreachable"  # pressed, but the link is down: it cannot reach the boat
+ESTOP_CONFIRMED = "confirmed"  # the boat acknowledged it
+ESTOP_PENDING = (ESTOP_SENDING, ESTOP_UNREACHABLE)
+
+# Envelopes waiting for one slow browser. When full, new envelopes for it are dropped (and
+# logged); its page will show the data as stale. Nothing is lost from the session log.
+CLIENT_QUEUE_SIZE = 1000
+
+Envelope = dict[str, Any]
+
+
+class CommandError(Exception):
+    """A command could not be sent or got no answer: not allowed, link down, no ack."""
+
+
+class UploadBusy(CommandError):
+    """Another route upload is still running."""
+
+
+class Hub:
+    def __init__(
+        self,
+        link: BoatLink,
+        log: SessionLog,
+        *,
+        data_root: Path | None = None,
+        reconnect_delay: float = 2.0,
+        ack_timeout: float = ACK_TIMEOUT,
+        estop_resend: float = ESTOP_RESEND,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.link = link
+        self.log = log
+        self.data_root = data_root
+        self.reconnect_delay = reconnect_delay
+        self.ack_timeout = ack_timeout
+        self.estop_resend = estop_resend
+        self._clock = clock
+
+        self._clients: set[asyncio.Queue[Envelope]] = set()
+        self._next_id = 1
+        self._ack_waiters: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._last_hello: dict[str, Any] | None = None
+        self._last_tel: dict[str, Any] | None = None
+        self._last_tel_pc_ms: int | None = None
+        self._overflow_warned = False
+
+        self._estop: dict[str, Any] = {"state": ESTOP_IDLE, "id": None, "attempts": 0, "since_ms": None}
+        self._estop_wake = asyncio.Event()
+        self._estop_task: asyncio.Task[None] | None = None
+
+        self._upload_lock = asyncio.Lock()
+        self._last_upload: dict[str, Any] | None = None
+        # The route this backend last uploaded successfully (id + points, as sent). The boat's
+        # telemetry says which route id it really holds; the browser compares the two.
+        self._boat_route: dict[str, Any] | None = None
+
+        self._link_down = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+        link.add_listener(self._on_link_event)
+
+    # ---- lifecycle ----
+
+    async def start(self) -> None:
+        self.log.info(f"backend started, link {self.link.kind}: {self.link.description}")
+        await self.link.startup()
+        self._task = asyncio.create_task(self._keep_connected(), name="keep-connected")
+
+    async def stop(self) -> None:
+        for task in (self._task, self._estop_task):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._task = self._estop_task = None
+        await self.link.shutdown()
+        self.log.info("backend stopped")
+        self.log.close()
+
+    async def _keep_connected(self) -> None:
+        """Connect, wait until the link drops, wait a little, connect again. Forever.
+
+        Failed attempts are reported the first time and then every REPORT_EVERY attempts,
+        so a long time out of range does not fill the log with identical lines.
+        """
+        failures = 0
+        while True:
+            if not self.link.connected:
+                try:
+                    await self.link.connect()
+                    failures = 0
+                except Exception as e:  # a failed connect is reported, then retried
+                    failures += 1
+                    if failures == 1:
+                        self._on_link_event(LinkError(f"connect failed: {e}"))
+                    elif failures % REPORT_EVERY == 0:
+                        self._on_link_event(LinkError(f"still cannot connect after {failures} attempts: {e}"))
+            if self.link.connected:
+                self._link_down.clear()
+                await self._link_down.wait()
+            await asyncio.sleep(self.reconnect_delay)
+
+    # ---- browsers ----
+
+    def subscribe(self) -> asyncio.Queue[Envelope]:
+        """A new browser connection. Its queue starts with a status snapshot."""
+        queue: asyncio.Queue[Envelope] = asyncio.Queue(maxsize=CLIENT_QUEUE_SIZE)
+        queue.put_nowait({"kind": "status", **self.status()})
+        self._clients.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[Envelope]) -> None:
+        self._clients.discard(queue)
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "app": __version__,
+            "proto": p.PROTO,
+            "link": {
+                "kind": self.link.kind,
+                "description": self.link.description,
+                "connected": self.link.connected,
+                **self.link.status_extra(),
+            },
+            "data_dir": str(self.data_root) if self.data_root else None,
+            "log_file": str(self.log.path) if self.log.ok else None,
+            "log_error": self.log.error,
+            "boat": {
+                "hello": self._last_hello,
+                "tel": self._last_tel,
+                "tel_pc_ms": self._last_tel_pc_ms,
+            },
+            "estop": dict(self._estop),
+            "upload": self._last_upload,
+            "boat_route": self._boat_route,
+        }
+
+    async def handle_client_message(self, data: Any) -> Envelope | None:
+        """One message from a browser. Returns the reply for that browser only (or None)."""
+        if not isinstance(data, dict) or not isinstance(data.get("kind"), str):
+            self.log.warn(f"unusable message from the browser: {str(data)[:200]}")
+            return {"kind": "error", "why": "expected a JSON object with a 'kind'"}
+
+        kind = data["kind"]
+        if kind == "cmd":
+            t = data.get("t")
+            ref = data.get("ref")
+            try:
+                msg = await self.send_command(t)
+            except CommandError as e:
+                return {"kind": "cmd_failed", "ref": ref, "t": t, "why": str(e)}
+            return {"kind": "cmd_sent", "ref": ref, "id": msg["id"], "t": t}
+        if kind == "note":
+            self.log.note(str(data.get("text", "")))
+            return None
+        if kind == "label":
+            self.log.set_label(str(data.get("text", "")))
+            return None
+
+        self.log.warn(f"unknown message kind from the browser: {kind[:50]}")
+        return {"kind": "error", "why": f"unknown kind '{kind[:50]}'"}
+
+    # ---- commands ----
+
+    async def send_command(self, t: Any) -> dict[str, Any]:
+        """Send one command from BROWSER_COMMANDS to the boat with a new id.
+
+        E-stop is special: it is never refused here, even with the link down (see estop()).
+        """
+        if t not in BROWSER_COMMANDS:
+            raise CommandError(f"not a command: {str(t)[:50]}")
+        if t == p.ESTOP:
+            return {"t": p.ESTOP, "id": self.estop()}
+        msg = self._new_command(t)
+        await self._transmit(msg)
+        return msg
+
+    def _new_command(self, t: str, **fields: Any) -> dict[str, Any]:
+        msg = {"t": t, "id": self._next_id, **fields}
+        self._next_id += 1
+        return msg
+
+    async def _transmit(self, msg: dict[str, Any]) -> None:
+        """Log, then send one message. Re-sending the same message sends the same id."""
+        if not self.link.connected:
+            raise CommandError("the boat is not connected")
+        line = p.encode(msg)
+        self.log.tx(line)  # logged before sending, so it can never appear after the answer
+        try:
+            await self.link.send_line(line)
+        except (ConnectionError, OSError) as e:
+            self.log.warn(f"send failed: {e}")
+            raise CommandError(f"send failed: {e}") from e
+        self._broadcast({"kind": "tx", "pc_ms": self._pc_ms(), "line": line, "msg": msg})
+
+    async def _request(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """Send a command and wait for its ack, re-sending it (same id) when no ack comes."""
+        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._ack_waiters[msg["id"]] = future
+        try:
+            for _ in range(UPLOAD_ATTEMPTS):
+                await self._transmit(msg)
+                try:
+                    return await asyncio.wait_for(asyncio.shield(future), self.ack_timeout)
+                except TimeoutError:
+                    continue
+            raise CommandError(f"no answer from the boat to '{msg['t']}'")
+        finally:
+            self._ack_waiters.pop(msg["id"], None)
+
+    # ---- E-stop ----
+
+    def estop(self) -> int:
+        """The user pressed E-STOP. Returns the E-stop's command id.
+
+        Pressing again while it is still unconfirmed sends it again at once (same id).
+        After a confirmed E-stop, a new press is a new E-stop with a new id.
+        """
+        if self._estop["state"] in ESTOP_PENDING:
+            self._estop_wake.set()
+            return self._estop["id"]
+        cmd_id = self._new_command(p.ESTOP)["id"]
+        self.log.info(f"E-STOP pressed (id {cmd_id})")
+        self._set_estop(ESTOP_SENDING, cmd_id=cmd_id, attempts=0, since_ms=self._pc_ms())
+        self._estop_task = asyncio.create_task(self._estop_loop(cmd_id), name="estop")
+        return cmd_id
+
+    async def _estop_loop(self, cmd_id: int) -> None:
+        msg = {"t": p.ESTOP, "id": cmd_id}
+        while self._estop["state"] in ESTOP_PENDING and self._estop["id"] == cmd_id:
+            try:
+                await self._transmit(msg)
+                self._set_estop(ESTOP_SENDING, attempts=self._estop["attempts"] + 1)
+            except CommandError:
+                self._set_estop(ESTOP_UNREACHABLE)
+            self._estop_wake.clear()
+            try:
+                await asyncio.wait_for(self._estop_wake.wait(), self.estop_resend)
+            except TimeoutError:
+                pass
+
+    def _set_estop(self, state: str, **fields: Any) -> None:
+        before = dict(self._estop)
+        self._estop["state"] = state
+        if "cmd_id" in fields:
+            self._estop["id"] = fields.pop("cmd_id")
+        self._estop.update(fields)
+        if self._estop != before:
+            self._broadcast({"kind": "estop", "pc_ms": self._pc_ms(), **self._estop})
+
+    # ---- route upload ----
+
+    async def upload_route(self, route: dict[str, Any]) -> dict[str, Any]:
+        """Send a route to the boat: route_begin, chunks, route_end, each acknowledged.
+
+        Returns {"ok": True, "route": id} or {"ok": False, "route": id, "why": ...}.
+        The boat keeps its previous route unless route_end is accepted, so a failed upload
+        never leaves a half route on the boat. Raises ValueError for a malformed route and
+        UploadBusy while another upload runs.
+        """
+        problem = p.route_problem(route)
+        if problem is not None:
+            raise ValueError(problem)
+        if self._upload_lock.locked():
+            raise UploadBusy("another route upload is running")
+
+        async with self._upload_lock:
+            text = p.route_text(route)
+            pieces = p.split_chunks(text)
+            rid = p.route_id(text)
+            messages = [
+                self._new_command(p.ROUTE_BEGIN, route=rid, n=len(pieces),
+                                  len=len(text.encode("utf-8")), crc=p.crc32_hex(text)),
+                *(self._new_command(p.ROUTE_CHUNK, i=i, d=piece) for i, piece in enumerate(pieces)),
+                self._new_command(p.ROUTE_END),
+            ]
+            self.log.info(f"route upload {rid}: {len(route['wp'])} waypoints, "
+                          f"{len(route['fence'])} geofence corners, {len(pieces)} chunks")
+            self._set_upload(rid, "sending", 0, len(messages))
+            for done, msg in enumerate(messages):
+                try:
+                    ack = await self._request(msg)
+                except CommandError as e:
+                    return self._finish_upload(rid, "failed", done, len(messages), str(e))
+                if not ack.get("ok"):
+                    why = str(ack.get("why", "refused"))
+                    return self._finish_upload(rid, "refused", done, len(messages), why)
+                self._set_upload(rid, "sending", done + 1, len(messages))
+            self._boat_route = {"id": rid, **json.loads(text)}
+            self._broadcast({"kind": "boat_route", "pc_ms": self._pc_ms(), "route": self._boat_route})
+            return self._finish_upload(rid, "ok", len(messages), len(messages), None)
+
+    def _set_upload(self, rid: str, state: str, done: int, total: int, why: str | None = None) -> None:
+        self._last_upload = {"route": rid, "state": state, "done": done, "total": total, "why": why}
+        self._broadcast({"kind": "upload", "pc_ms": self._pc_ms(), **self._last_upload})
+
+    def _finish_upload(self, rid: str, state: str, done: int, total: int, why: str | None) -> dict[str, Any]:
+        self._set_upload(rid, state, done, total, why)
+        self.log.info(f"route upload {rid}: {state}" + (f" ({why})" if why else ""))
+        result: dict[str, Any] = {"ok": state == "ok", "route": rid}
+        if why:
+            result["why"] = why
+        return result
+
+    # ---- link events ----
+
+    def _on_link_event(self, event: LinkEvent) -> None:
+        now = self._pc_ms()
+        if isinstance(event, LinkMessage):
+            self.log.rx(event.line)
+            # Forward first, then react: browsers see the boat's message before anything the
+            # backend concludes from it (e.g. "E-stop confirmed" after the ack itself).
+            self._broadcast({"kind": "rx", "pc_ms": now, "line": event.line, "msg": event.msg})
+            self._on_boat_message(event.msg)
+        elif isinstance(event, LinkBadLine):
+            self.log.rx(event.line)
+            self.log.warn(f"unusable line from the boat ({event.problem})")
+            self._broadcast(
+                {"kind": "bad_rx", "pc_ms": now, "line": event.line, "problem": event.problem}
+            )
+        elif isinstance(event, LinkConnected):
+            self.log.info(f"connected: {event.description}")
+            self._broadcast({"kind": "link", "pc_ms": now, "connected": True, "text": event.description})
+            self._estop_wake.set()  # a pending E-stop goes out at once
+        elif isinstance(event, LinkDisconnected):
+            self.log.info(f"disconnected: {event.reason}")
+            self._link_down.set()
+            for future in self._ack_waiters.values():
+                if not future.done():
+                    future.set_exception(CommandError(f"link lost: {event.reason}"))
+            self._broadcast({"kind": "link", "pc_ms": now, "connected": False, "text": event.reason})
+            if self._estop["state"] in ESTOP_PENDING:
+                self._set_estop(ESTOP_UNREACHABLE)
+        elif isinstance(event, LinkError):
+            self.log.warn(f"link: {event.text}")
+            self._broadcast({"kind": "link_error", "pc_ms": now, "text": event.text})
+
+    def _on_boat_message(self, msg: dict[str, Any]) -> None:
+        t = msg["t"]
+        if t not in p.BOAT_MESSAGES:
+            self.log.warn(f"unknown message type from the boat: {t[:50]}")
+        elif t == p.HELLO:
+            self._last_hello = msg
+        elif t == p.TEL:
+            self._last_tel = msg
+            self._last_tel_pc_ms = self._pc_ms()
+            # A confirmed E-stop is shown until the boat is armed again.
+            if msg.get("arm") == p.ARM_ARMED and self._estop["state"] == ESTOP_CONFIRMED:
+                self._set_estop(ESTOP_IDLE)
+        elif t == p.ACK:
+            cmd_id = msg.get("id")
+            future = self._ack_waiters.get(cmd_id) if isinstance(cmd_id, int) else None
+            if future is not None and not future.done():
+                future.set_result(msg)
+            if (cmd_id == self._estop["id"] and msg.get("ok") is True
+                    and self._estop["state"] in ESTOP_PENDING):
+                self.log.info(f"E-STOP confirmed by the boat (id {cmd_id})")
+                self._set_estop(ESTOP_CONFIRMED)
+                self._estop_wake.set()
+
+    def _broadcast(self, envelope: Envelope) -> None:
+        for queue in list(self._clients):
+            try:
+                queue.put_nowait(envelope)
+            except asyncio.QueueFull:
+                if not self._overflow_warned:
+                    self.log.warn("a browser is not keeping up; dropping live data for it")
+                    self._overflow_warned = True
+
+    def _pc_ms(self) -> int:
+        return int(self._clock() * 1000)

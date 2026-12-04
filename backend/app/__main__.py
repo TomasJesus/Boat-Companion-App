@@ -1,0 +1,76 @@
+"""Start the backend:  python -m app --sim  [--data-dir PATH] [--port N]
+
+Listens on 127.0.0.1 only. For now only the simulated boat exists; the wired (D1 mini) and
+Bluetooth links come in milestones M10 / M11 (docs/PLAN.md).
+"""
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+import uvicorn
+
+import protocol
+from app import __version__
+from app.hub import Hub
+from app.paths import prepare
+from app.server import create_app, local_origins
+from app.session_log import SessionLog
+from boat_link.sim import SimLink
+from sim.boat import SimBoat
+
+DEFAULT_PORT = 8765
+HOST = "127.0.0.1"  # local only: this is a desktop app, never a server
+
+# frontend/dist when running from source (backend/app/__main__.py -> repo root).
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="python -m app", description="Boat companion app backend")
+    parser.add_argument("--sim", action="store_true", help="use the simulated boat")
+    parser.add_argument("--data-dir", type=Path, default=None,
+                        help="folder for routes, runs and logs (default: Documents/BoatCompanion)")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"default {DEFAULT_PORT}")
+    parser.add_argument("--sim-fast", type=float, default=1.0, metavar="N",
+                        help="simulated time runs N times faster (default 1)")
+    parser.add_argument("--sim-dropouts", action="store_true",
+                        help="the simulated boat goes out of range now and then")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if not args.sim:
+        print("Only the simulated boat exists so far (wired / Bluetooth links: M10 / M11).\n"
+              "Start with:  python -m app --sim", file=sys.stderr)
+        return 2
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    if args.sim_fast <= 0:
+        print("--sim-fast must be more than 0", file=sys.stderr)
+        return 2
+    paths = prepare(args.data_dir)
+    link = SimLink(SimBoat(time_factor=args.sim_fast), dropouts=args.sim_dropouts)
+    log = SessionLog(paths.logs, link_kind=link.kind, link_description=link.description,
+                     proto=protocol.PROTO)
+    if not log.ok:
+        print(f"WARNING: cannot write the session log in {paths.logs}: {log.error}", file=sys.stderr)
+
+    hub = Hub(link, log, data_root=paths.root)
+    app = create_app(hub, allowed_origins=local_origins(args.port), frontend_dir=FRONTEND_DIST,
+                     routes_dir=paths.routes)
+
+    print(f"Boat companion app {__version__}  (SIMULATED boat, protocol {protocol.PROTO})")
+    print(f"  open    http://{HOST}:{args.port}")
+    print(f"  data    {paths.root}")
+    print(f"  log     {log.path}")
+    if args.sim_fast != 1 or args.sim_dropouts:
+        print(f"  sim     time x{args.sim_fast:g}, dropouts {'on' if args.sim_dropouts else 'off'}")
+    uvicorn.run(app, host=HOST, port=args.port, log_level="warning")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

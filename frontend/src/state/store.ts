@@ -1,0 +1,178 @@
+// The app's picture of the boat, built only from what the backend forwards.
+//
+// `reduce` is a pure function (state + envelope -> new state), so it is easy to test. The
+// Store class around it holds the current state and tells the views when it changes.
+// Rule: the arm state shown is always the one the boat reported, never what the app sent.
+
+import type { BoatRoute, EstopInfo, Envelope, UploadInfo } from "../api/envelopes";
+import {
+  EV_STARTED,
+  MODE_MISSION,
+  MSG_EVENT,
+  MSG_HELLO,
+  isTelemetry,
+  type Hello,
+  type LatLon,
+  type Telemetry,
+} from "../api/protocol";
+
+export type SocketState = "connecting" | "open" | "closed";
+
+export interface LogLine {
+  pcMs: number;
+  kind: "RX" | "TX" | "BAD" | "INFO" | "WARN";
+  text: string;
+}
+
+export interface AppState {
+  socket: SocketState; // browser <-> backend
+  linkKind: string | null; // "sim", later "serial" / "ble"
+  linkConnected: boolean; // backend <-> boat
+  linkText: string;
+  simInRange: boolean | null; // simulator only
+  logFile: string | null;
+  proto: string | null;
+  hello: Hello | null;
+  tel: Telemetry | null;
+  telPcMs: number | null; // when the last telemetry arrived (backend clock, ms)
+  estop: EstopInfo;
+  upload: UploadInfo | null;
+  boatRoute: BoatRoute | null;
+  missionStartPcMs: number | null; // the boat's "started" event, if seen
+  track: LatLon[]; // positions while on a mission (since the last start seen by this page)
+  messages: LogLine[]; // the newest lines, for the Messages list
+  rx: number;
+  tx: number;
+  bad: number;
+}
+
+export const MAX_MESSAGES = 200;
+export const MAX_TRACK = 20000;
+
+export function initialState(): AppState {
+  return {
+    socket: "connecting",
+    linkKind: null,
+    linkConnected: false,
+    linkText: "",
+    simInRange: null,
+    logFile: null,
+    proto: null,
+    hello: null,
+    tel: null,
+    telPcMs: null,
+    estop: { state: "idle", id: null, attempts: 0, since_ms: null },
+    upload: null,
+    boatRoute: null,
+    missionStartPcMs: null,
+    track: [],
+    messages: [],
+    rx: 0,
+    tx: 0,
+    bad: 0,
+  };
+}
+
+function addLine(state: AppState, line: LogLine): LogLine[] {
+  const messages = [...state.messages, line];
+  return messages.length > MAX_MESSAGES ? messages.slice(-MAX_MESSAGES) : messages;
+}
+
+/** Apply one envelope from the backend. Unknown envelopes leave the state unchanged. */
+export function reduce(state: AppState, env: Envelope): AppState {
+  switch (env.kind) {
+    case "status":
+      return {
+        ...state,
+        linkKind: env.link.kind,
+        linkConnected: env.link.connected,
+        linkText: env.link.description,
+        simInRange: env.link.sim ? env.link.sim.in_range : null,
+        logFile: env.log_file,
+        proto: env.proto,
+        hello: env.boat.hello,
+        tel: env.boat.tel,
+        telPcMs: env.boat.tel_pc_ms,
+        estop: env.estop,
+        upload: env.upload,
+        boatRoute: env.boat_route,
+      };
+    case "rx": {
+      const next: AppState = {
+        ...state,
+        rx: state.rx + 1,
+        messages: addLine(state, { pcMs: env.pc_ms, kind: "RX", text: env.line }),
+      };
+      const msg = env.msg;
+      if (isTelemetry(msg)) {
+        next.tel = msg;
+        next.telPcMs = env.pc_ms;
+        if (msg.mode === MODE_MISSION) {
+          const last = next.track[next.track.length - 1];
+          if (!last || last[0] !== msg.lat || last[1] !== msg.lon) {
+            next.track = [...next.track, [msg.lat, msg.lon] as LatLon].slice(-MAX_TRACK);
+          }
+        }
+      } else if (msg.t === MSG_HELLO) {
+        next.hello = msg as Hello;
+      } else if (msg.t === MSG_EVENT && msg.what === EV_STARTED) {
+        // A new mission: a new track, starting where the boat is now.
+        next.missionStartPcMs = env.pc_ms;
+        next.track = state.tel ? [[state.tel.lat, state.tel.lon]] : [];
+      }
+      return next;
+    }
+    case "bad_rx":
+      return { ...state, bad: state.bad + 1, messages: addLine(state, { pcMs: env.pc_ms, kind: "BAD", text: env.line }) };
+    case "tx":
+      return { ...state, tx: state.tx + 1, messages: addLine(state, { pcMs: env.pc_ms, kind: "TX", text: env.line }) };
+    case "link":
+      return {
+        ...state,
+        linkConnected: env.connected,
+        linkText: env.text,
+        messages: addLine(state, { pcMs: env.pc_ms, kind: "INFO", text: (env.connected ? "connected: " : "disconnected: ") + env.text }),
+      };
+    case "link_error":
+      return { ...state, messages: addLine(state, { pcMs: env.pc_ms, kind: "WARN", text: env.text }) };
+    case "estop":
+      return { ...state, estop: { state: env.state, id: env.id, attempts: env.attempts, since_ms: env.since_ms } };
+    case "upload":
+      return { ...state, upload: { route: env.route, state: env.state, done: env.done, total: env.total, why: env.why } };
+    case "boat_route":
+      return { ...state, boatRoute: env.route };
+    default:
+      return state; // cmd_sent / cmd_failed / error are handled by the connection
+  }
+}
+
+type Listener = (state: AppState) => void;
+
+export class Store {
+  private current: AppState = initialState();
+  private listeners = new Set<Listener>();
+
+  get state(): AppState {
+    return this.current;
+  }
+
+  apply(env: Envelope): void {
+    this.set(reduce(this.current, env));
+  }
+
+  set(next: AppState): void {
+    this.current = next;
+    for (const listener of this.listeners) listener(next);
+  }
+
+  setSocket(socket: SocketState): void {
+    if (socket !== this.current.socket) this.set({ ...this.current, socket });
+  }
+
+  /** Call `listener` now and on every change. Returns a function that unsubscribes. */
+  subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    listener(this.current);
+    return () => this.listeners.delete(listener);
+  }
+}
