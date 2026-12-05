@@ -25,7 +25,16 @@ ACK = "ack"
 EVENT = "event"
 ERROR = "error"
 
-BOAT_MESSAGES = frozenset({HELLO, TEL, ACK, EVENT, ERROR})
+# Sensor messages (Sensor page, M6): the shapes of the sensor bench protocol (version 6).
+SENSOR = "sensor"    # sensor state (the bench's "state")
+READING = "reading"  # one set of the 10 AS7341 channel counts
+TEST = "test"        # one test sequence (dark, blue, dark, amber)
+DETECT = "detect"    # the boat's detection decision for a test
+CALPT = "calpt"      # one calibrated setting (LED, gain, duty)
+CAL = "cal"          # calibration summary
+
+SENSOR_MESSAGES = frozenset({SENSOR, READING, TEST, DETECT, CALPT, CAL})
+BOAT_MESSAGES = frozenset({HELLO, TEL, ACK, EVENT, ERROR}) | SENSOR_MESSAGES
 
 # ---- app -> boat commands (every command carries an integer "id") ----
 PING = "ping"
@@ -38,7 +47,29 @@ ROUTE_CHUNK = "route_chunk"
 ROUTE_END = "route_end"
 # HELLO is also a command: the boat answers with its hello message.
 
-COMMANDS = frozenset({HELLO, PING, ARM, START, DISARM, ESTOP, ROUTE_BEGIN, ROUTE_CHUNK, ROUTE_END})
+# Sensor commands. The boat refuses them when they are not safe (e.g. on a mission).
+S_LED = "s_led"      # led: off | blue | amber
+S_READ = "s_read"    # one reading with the current LED
+S_TEST = "s_test"    # one test (+ the confirmation sweep if the boat wants one)
+S_CAL = "s_cal"      # calibrate with clean water
+S_ABORT = "s_abort"  # stop a running test / calibration
+S_SET = "s_set"      # gain, duty_blue, duty_amber (any of them)
+S_GET = "s_get"      # send the sensor state and the stored calibration again
+
+SENSOR_COMMANDS = frozenset({S_LED, S_READ, S_TEST, S_CAL, S_ABORT, S_SET, S_GET})
+COMMANDS = frozenset({HELLO, PING, ARM, START, DISARM, ESTOP, ROUTE_BEGIN, ROUTE_CHUNK, ROUTE_END}) | SENSOR_COMMANDS
+
+# The fields each command may carry besides "t" and "id".
+COMMAND_FIELDS: dict[str, frozenset[str]] = {
+    S_LED: frozenset({"led"}),
+    S_SET: frozenset({"gain", "duty_blue", "duty_amber"}),
+}
+
+# ---- sensor values ----
+LEDS = ("off", "blue", "amber")
+GAINS = ("0.5x", "1x", "2x", "4x", "8x", "16x", "32x", "64x", "128x", "256x", "512x")
+CAL_DUTIES = tuple(range(10, 101, 10))  # the calibration grid's duty steps, percent
+CHANNELS = ("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "CLEAR", "NIR")
 
 # ---- values in "tel" ----
 ARM_DISARMED = "disarmed"
@@ -66,6 +97,9 @@ WHY_NOT_ARMED = "not_armed"
 WHY_NO_ROUTE = "no_route"
 WHY_INCOMPLETE = "incomplete"
 WHY_CHECKSUM = "checksum"
+WHY_ON_MISSION = "on_mission"
+WHY_BUSY = "busy"
+WHY_NO_SENSOR = "no_sensor"
 WHY_BAD_JSON = "bad_json"
 WHY_NO_TYPE = "no_type"
 WHY_TOO_LONG = "too_long"

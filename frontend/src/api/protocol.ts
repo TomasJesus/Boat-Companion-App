@@ -8,13 +8,28 @@ export const CMD_ARM = "arm";
 export const CMD_START = "start";
 export const CMD_DISARM = "disarm";
 export const CMD_ESTOP = "estop";
-export type Command = typeof CMD_ARM | typeof CMD_START | typeof CMD_DISARM | typeof CMD_ESTOP | "ping" | "hello";
+// Sensor commands (PROTOCOL.md section 5)
+export const CMD_S_LED = "s_led"; // args: led
+export const CMD_S_READ = "s_read";
+export const CMD_S_TEST = "s_test";
+export const CMD_S_CAL = "s_cal";
+export const CMD_S_ABORT = "s_abort";
+export const CMD_S_SET = "s_set"; // args: gain, duty_blue, duty_amber
+export const CMD_S_GET = "s_get";
+export type SensorCommand = typeof CMD_S_LED | typeof CMD_S_READ | typeof CMD_S_TEST | typeof CMD_S_CAL | typeof CMD_S_ABORT | typeof CMD_S_SET | typeof CMD_S_GET;
+export type Command = typeof CMD_ARM | typeof CMD_START | typeof CMD_DISARM | typeof CMD_ESTOP | "ping" | "hello" | SensorCommand;
 
 // ---- boat -> app ----
 export const MSG_HELLO = "hello";
 export const MSG_TEL = "tel";
 export const MSG_ACK = "ack";
 export const MSG_EVENT = "event";
+export const MSG_SENSOR = "sensor";
+export const MSG_READING = "reading";
+export const MSG_TEST = "test";
+export const MSG_DETECT = "detect";
+export const MSG_CALPT = "calpt";
+export const MSG_CAL = "cal";
 
 export const ARM_ARMED = "armed";
 export const ARM_DISARMED = "disarmed";
@@ -24,6 +39,8 @@ export const MODE_READY = "ready"; // armed, waiting for start
 export const MODE_MISSION = "mission"; // driving the route
 export const MODE_STOPPED = "stopped"; // disarmed after E-stop or the boat's own stop
 
+export const EV_ARMED = "armed";
+export const EV_DISARMED = "disarmed";
 export const EV_STARTED = "started";
 export const EV_MISSION_DONE = "mission_done";
 export const EV_FENCE = "fence";
@@ -66,6 +83,119 @@ export interface Ack extends BoatMessage {
   why?: string;
 }
 
+// ---- sensor (the bench protocol's shapes, PROTOCOL.md section 5) ----
+
+export const GAINS = ["0.5x", "1x", "2x", "4x", "8x", "16x", "32x", "64x", "128x", "256x", "512x"];
+export const CAL_DUTIES = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+/** The 10 AS7341 channels in the order of every channel array. nm: centre wavelength. */
+export const CHANNELS: { name: string; nm: number | null }[] = [
+  { name: "F1", nm: 415 }, { name: "F2", nm: 445 }, { name: "F3", nm: 480 }, { name: "F4", nm: 515 },
+  { name: "F5", nm: 555 }, { name: "F6", nm: 590 }, { name: "F7", nm: 630 }, { name: "F8", nm: 680 },
+  { name: "CLEAR", nm: null }, { name: "NIR", nm: 910 },
+];
+
+export interface SensorState extends BoatMessage {
+  t: "sensor";
+  led: string; // off | blue | amber
+  duty: { blue: number; amber: number }; // percent
+  busy: boolean;
+  calibrating: boolean;
+  cal: boolean; // a calibration is stored
+  cal_match: boolean; // … and it has usable points for the current settings
+  gain: string;
+  fs: number; // full-scale count
+  sensor_ok: boolean;
+}
+
+export interface Reading extends BoatMessage {
+  t: "reading";
+  seq: number;
+  ms: number;
+  src: string; // single | test
+  phase?: string; // dark1 | blue | dark2 | amber
+  led: string;
+  duty: number;
+  gain: string;
+  fs: number;
+  sat: number[]; // 1 = saturated (the boat decides)
+  ch: number[]; // raw counts
+}
+
+export interface SensorTest extends BoatMessage {
+  t: "test";
+  seq: number;
+  ms: number;
+  kind: string; // sample | cal
+  run?: number;
+  runs?: number;
+  pass?: number;
+  step?: number;
+  steps?: number;
+  pct?: number; // calibration progress
+  gain: string;
+  duty: { blue: number; amber: number };
+  sat: boolean;
+}
+
+export interface Detect extends BoatMessage {
+  t: "detect";
+  ms: number;
+  test_seq: number;
+  state: string; // clear | algae | cyano | confirm | uncertain
+  label: string;
+  why?: Record<string, number | boolean | string>;
+  votes?: Record<string, number>;
+  lat?: number;
+  lon?: number;
+}
+
+export interface CalPoint extends BoatMessage {
+  t: "calpt";
+  led: string;
+  gain: string;
+  duty: number;
+  status: string;
+  min_pct?: number;
+}
+
+export interface CalSummary extends BoatMessage {
+  t: "cal";
+  src: string; // run | stored
+  ok: boolean;
+  label: string;
+  gains: string[];
+  duties: number[];
+  usable: { blue: number; amber: number };
+  blue: string[]; // one string per gain, one letter per duty: o s a w u -
+  amber: string[];
+}
+
+const num = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+const str = (v: unknown) => typeof v === "string";
+const nums = (v: unknown, n: number) => Array.isArray(v) && v.length === n && v.every(num);
+
+/** Checks the fields the app uses, so a malformed sensor message is ignored, never a crash. */
+export function sensorMessage(msg: BoatMessage): SensorState | Reading | SensorTest | Detect | CalPoint | CalSummary | null {
+  const m = msg as Record<string, unknown>;
+  const duty = m.duty as Record<string, unknown> | undefined;
+  switch (msg.t) {
+    case MSG_SENSOR:
+      return str(m.led) && !!duty && num(duty.blue) && num(duty.amber) && str(m.gain) && num(m.fs) ? (msg as SensorState) : null;
+    case MSG_READING:
+      return num(m.seq) && num(m.fs) && nums(m.ch, 10) && nums(m.sat, 10) && str(m.led) ? (msg as Reading) : null;
+    case MSG_TEST:
+      return num(m.seq) && str(m.kind) && str(m.gain) && !!duty ? (msg as SensorTest) : null;
+    case MSG_DETECT:
+      return num(m.test_seq) && str(m.state) && str(m.label) ? (msg as Detect) : null;
+    case MSG_CALPT:
+      return str(m.led) && str(m.gain) && num(m.duty) && str(m.status) ? (msg as CalPoint) : null;
+    case MSG_CAL:
+      return str(m.src) && Array.isArray(m.gains) && Array.isArray(m.blue) && Array.isArray(m.amber) ? (msg as CalSummary) : null;
+    default:
+      return null;
+  }
+}
+
 // ---- route limits ----
 export const MAX_WAYPOINTS = 100;
 export const MAX_FENCE_CORNERS = 30;
@@ -80,7 +210,8 @@ const WHY_TEXT: Record<string, string> = {
   on_mission: "the boat is on a mission",
   incomplete: "route arrived incomplete",
   checksum: "route checksum did not match",
-  busy: "the boat is busy",
+  busy: "the sensor is busy",
+  no_sensor: "the sensor is not working",
 };
 
 export function whyText(why: string | undefined | null): string {

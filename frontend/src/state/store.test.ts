@@ -97,4 +97,23 @@ describe("store", () => {
     store.setSocket("closed");
     expect(seen).toEqual(["connecting", "open"]);
   });
+
+  it("remembers how the mission ended until the boat is armed again", () => {
+    const ev = (pc: number, what: string) => ({ kind: "rx" as const, pc_ms: pc, line: "", msg: { t: "event", ms: pc, what } });
+    let s = apply(initialState(), rxTel(1, { arm: "armed", mode: "mission" }), ev(2, "estop"));
+    expect(s.missionEnd).toEqual({ what: "estop", pcMs: 2 });
+    s = apply(s, rxTel(3, { arm: "armed", mode: "ready" }));
+    expect(s.missionEnd).toBeNull();
+    // a plain disarm only counts while on a mission
+    s = apply(s, ev(4, "disarmed"));
+    expect(s.missionEnd).toBeNull();
+  });
+
+  it("routes sensor messages, notes and labels", () => {
+    let s = apply(initialState(), { kind: "rx", pc_ms: 1, line: "", msg: { t: "detect", ms: 1, test_seq: 4, state: "clear", label: "No cyanobacteria" } });
+    expect(s.sensor.samples[0].test_seq).toBe(4);
+    s = apply(s, { kind: "note", pc_ms: 2, text: "hello" }, { kind: "label", pc_ms: 3, text: "site 3" });
+    expect(s.label).toBe("site 3");
+    expect(s.messages.slice(-2).map((m) => m.kind)).toEqual(["NOTE", "LABEL"]);
+  });
 });

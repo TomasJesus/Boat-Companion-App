@@ -13,7 +13,9 @@
 Browser <-> backend messages ("envelopes", JSON objects with a "kind") are NOT the boat
 protocol; they carry it. Backend -> browser:
 
-    status      snapshot on connect: link, log file, last hello / telemetry, E-stop, upload
+    status      snapshot on connect: link (+ since_ms), log file, sample label, last hello /
+                telemetry, E-stop, upload, sensor = [msg, …] (the latest sensor messages,
+                replayed by the page in order: state, calibration, samples, …)
     rx          a boat message:      pc_ms, line (unchanged), msg
     bad_rx      an unusable line:    pc_ms, line, problem
     tx          a line sent:         pc_ms, line, msg
@@ -26,13 +28,16 @@ protocol; they carry it. Backend -> browser:
     boat_route  after an upload ok:  pc_ms, route = {id, start, wp, end, fence} as stored
                 (the route this backend last put on the boat; "tel" says which id the
                 boat really holds)
+    note        a user note:         pc_ms, text
+    label       sample label set:    pc_ms, text
     cmd_sent    to the sender only:  ref (the browser's own reference), id, t
     cmd_failed  to the sender only:  ref, t, why
     error       to the sender only:  why (the browser sent something unusable)
 
 Browser -> backend:
 
-    cmd    t (a command from BROWSER_COMMANDS), optional ref
+    cmd    t (a command from BROWSER_COMMANDS), optional ref, optional args (the command's
+           fields, p.COMMAND_FIELDS; anything else is dropped)
     note   text  (written to the log as NOTE)
     label  text  (sample label, written to the log; never sent to the boat)
 
@@ -42,6 +47,7 @@ Route uploads come in over REST (server.py), because they return one final resul
 import asyncio
 import json
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -60,7 +66,8 @@ from boat_link import (
 )
 
 # Commands a browser may send directly. Route upload is done by the backend itself.
-BROWSER_COMMANDS = frozenset({p.HELLO, p.PING, p.ARM, p.START, p.DISARM, p.ESTOP})
+BROWSER_COMMANDS = frozenset({p.HELLO, p.PING, p.ARM, p.START, p.DISARM, p.ESTOP}) | p.SENSOR_COMMANDS
+RECENT_SAMPLES = 50  # final detection results kept for a page that (re)connects
 
 ESTOP_RESEND = 0.5  # seconds between E-stop sends until the boat confirms
 ACK_TIMEOUT = 2.0  # seconds to wait for the ack of one upload command
@@ -116,6 +123,12 @@ class Hub:
         self._last_tel: dict[str, Any] | None = None
         self._last_tel_pc_ms: int | None = None
         self._overflow_warned = False
+        self._link_since_ms: int | None = None
+        # The latest sensor messages, for a page that (re)connects (status "sensor").
+        self._sensor_last: dict[str, dict[str, Any]] = {}  # by type: sensor, cal, reading, test
+        self._calpts: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
+        self._samples: deque[dict[str, Any]] = deque(maxlen=RECENT_SAMPLES)  # final detects
+        self._sweep: list[dict[str, Any]] = []  # the current test's runs (test + detect)
 
         self._estop: dict[str, Any] = {"state": ESTOP_IDLE, "id": None, "attempts": 0, "since_ms": None}
         self._estop_wake = asyncio.Event()
@@ -194,11 +207,13 @@ class Hub:
                 "kind": self.link.kind,
                 "description": self.link.description,
                 "connected": self.link.connected,
+                "since_ms": self._link_since_ms,
                 **self.link.status_extra(),
             },
             "data_dir": str(self.data_root) if self.data_root else None,
             "log_file": str(self.log.path) if self.log.ok else None,
             "log_error": self.log.error,
+            "label": self.log.label,
             "boat": {
                 "hello": self._last_hello,
                 "tel": self._last_tel,
@@ -207,7 +222,15 @@ class Hub:
             "estop": dict(self._estop),
             "upload": self._last_upload,
             "boat_route": self._boat_route,
+            "sensor": self._sensor_replay(),
         }
+
+    def _sensor_replay(self) -> list[dict[str, Any]]:
+        """The sensor picture in the order the page should apply it."""
+        msgs = [self._sensor_last[t] for t in (p.SENSOR, p.CAL, p.TEST) if t in self._sensor_last]
+        msgs += list(self._calpts.values()) + list(self._samples) + self._sweep
+        msgs += [self._sensor_last[p.READING]] if p.READING in self._sensor_last else []
+        return msgs
 
     async def handle_client_message(self, data: Any) -> Envelope | None:
         """One message from a browser. Returns the reply for that browser only (or None)."""
@@ -219,16 +242,21 @@ class Hub:
         if kind == "cmd":
             t = data.get("t")
             ref = data.get("ref")
+            args = data.get("args")
             try:
-                msg = await self.send_command(t)
+                msg = await self.send_command(t, args if isinstance(args, dict) else None)
             except CommandError as e:
                 return {"kind": "cmd_failed", "ref": ref, "t": t, "why": str(e)}
             return {"kind": "cmd_sent", "ref": ref, "id": msg["id"], "t": t}
         if kind == "note":
-            self.log.note(str(data.get("text", "")))
+            text = str(data.get("text", "")).strip()[:500]
+            if text:
+                self.log.note(text)
+                self._broadcast({"kind": "note", "pc_ms": self._pc_ms(), "text": text})
             return None
         if kind == "label":
-            self.log.set_label(str(data.get("text", "")))
+            self.log.set_label(str(data.get("text", ""))[:80])
+            self._broadcast({"kind": "label", "pc_ms": self._pc_ms(), "text": self.log.label})
             return None
 
         self.log.warn(f"unknown message kind from the browser: {kind[:50]}")
@@ -236,16 +264,18 @@ class Hub:
 
     # ---- commands ----
 
-    async def send_command(self, t: Any) -> dict[str, Any]:
+    async def send_command(self, t: Any, args: dict[str, Any] | None = None) -> dict[str, Any]:
         """Send one command from BROWSER_COMMANDS to the boat with a new id.
 
+        Only the command's own fields are passed on; the boat checks their values.
         E-stop is special: it is never refused here, even with the link down (see estop()).
         """
         if t not in BROWSER_COMMANDS:
             raise CommandError(f"not a command: {str(t)[:50]}")
         if t == p.ESTOP:
             return {"t": p.ESTOP, "id": self.estop()}
-        msg = self._new_command(t)
+        allowed = p.COMMAND_FIELDS.get(t, frozenset())
+        msg = self._new_command(t, **{k: v for k, v in (args or {}).items() if k in allowed})
         await self._transmit(msg)
         return msg
 
@@ -394,10 +424,12 @@ class Hub:
             )
         elif isinstance(event, LinkConnected):
             self.log.info(f"connected: {event.description}")
+            self._link_since_ms = now
             self._broadcast({"kind": "link", "pc_ms": now, "connected": True, "text": event.description})
             self._estop_wake.set()  # a pending E-stop goes out at once
         elif isinstance(event, LinkDisconnected):
             self.log.info(f"disconnected: {event.reason}")
+            self._link_since_ms = None
             self._link_down.set()
             for future in self._ack_waiters.values():
                 if not future.done():
@@ -415,6 +447,8 @@ class Hub:
             self.log.warn(f"unknown message type from the boat: {t[:50]}")
         elif t == p.HELLO:
             self._last_hello = msg
+        elif t in p.SENSOR_MESSAGES:
+            self._keep_sensor(msg)
         elif t == p.TEL:
             self._last_tel = msg
             self._last_tel_pc_ms = self._pc_ms()
@@ -431,6 +465,23 @@ class Hub:
                 self.log.info(f"E-STOP confirmed by the boat (id {cmd_id})")
                 self._set_estop(ESTOP_CONFIRMED)
                 self._estop_wake.set()
+
+    def _keep_sensor(self, msg: dict[str, Any]) -> None:
+        """Remember what a (re)connecting page needs to show the sensor."""
+        t = msg["t"]
+        if t == p.CALPT:
+            self._calpts[(msg.get("led"), msg.get("gain"), msg.get("duty"))] = msg
+        elif t == p.TEST and msg.get("kind") == "sample":
+            if msg.get("run") == 1:
+                self._sweep = []
+            self._sweep.append(msg)
+        elif t == p.DETECT:
+            self._sweep.append(msg)
+            if msg.get("state") != "confirm":
+                self._samples.append(msg)
+        else:  # sensor state, cal summary, the latest reading, a calibration step
+            self._sensor_last[t] = msg
+        self._sweep = self._sweep[-2 * 20:]  # a sweep is at most a few dozen messages
 
     def _broadcast(self, envelope: Envelope) -> None:
         for queue in list(self._clients):

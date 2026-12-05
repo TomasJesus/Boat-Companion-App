@@ -28,7 +28,9 @@
   later `serial` (pyserial, wired D1 mini, testing only, same size limits as BLE) and `ble`.
 - `sim/boat.py`: `SimBoat`, the simulated boat. Lines in, lines out: states, arm / start /
   disarm / E-stop rules and refusals, route upload, drives straight legs, disarms at the end,
-  stops on a geofence breach. `sim/geo.py`: flat-earth geometry. `SimLink.set_in_range()` and
+  stops on a geofence breach, samples with the sensor on a mission. `sim/sensor.py`:
+  `SimSensor`, canned sensor data in the bench protocol's shapes (jobs follow sim time).
+  `sim/geo.py`: flat-earth geometry. `SimLink.set_in_range()` and
   `POST /api/sim/range` take it out of range (PLAN.md 2.3).
 - Data folder: `Documents\BoatCompanion\` (platformdirs), `--data-dir` overrides. Tests use
   `tmp_path`, never the real folder.

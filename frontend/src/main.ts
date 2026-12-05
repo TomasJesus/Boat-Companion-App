@@ -12,6 +12,8 @@ import { Connection } from "./api/connection";
 import { MissionPage } from "./pages/mission";
 import type { Page } from "./pages/page";
 import { placeholderPage } from "./pages/placeholder";
+import { SensorPage } from "./pages/sensor";
+import { TelemetryPage } from "./pages/telemetry";
 import { Store } from "./state/store";
 import { h } from "./ui/dom";
 import { StatusBar } from "./ui/statusbar";
@@ -24,8 +26,8 @@ const connection = new Connection(store);
 
 const pages: Record<string, Page> = {
   mission: new MissionPage(store, connection),
-  telemetry: placeholderPage("Telemetry", "M5"),
-  sensor: placeholderPage("Sensor", "M6"),
+  telemetry: new TelemetryPage(store, connection),
+  sensor: new SensorPage(store, connection),
   runs: placeholderPage("Runs", "M7"),
 };
 

@@ -5,12 +5,13 @@ import type { Connection } from "../../api/connection";
 import { type LatLon, ARM_ARMED, CMD_ARM, CMD_DISARM, MODE_MISSION, whyText } from "../../api/protocol";
 import { bearing, distance } from "../../route/geo";
 import { matchesBoatRoute, routeOnBoat } from "../../route/model";
-import { armButton, disarmButton, startButton } from "../../state/rules";
+import { armButton, disarmButton, missionOutcome, startButton } from "../../state/rules";
 import { isLive } from "../../state/stale";
 import type { AppState } from "../../state/store";
 import { h, s, setClass, setEnabled, setText } from "../../ui/dom";
 import { fmtClock, fmtDistance, fmtDuration, fmtHeading } from "../../ui/format";
 import { help } from "../../ui/help";
+import { saysBadge } from "../../ui/says";
 import type { Editor } from "./editor";
 
 export interface StartDetails {
@@ -72,6 +73,11 @@ export class LivePanel {
   private armText = h("span", { class: "arm" }, "--");
   private modeText = h("span", { class: "mode" });
   private wpText = h("span", { class: "wp" });
+  private outcomeTitle = h("span", { class: "title" });
+  private outcomeSub = h("span", { class: "sub" });
+  private outcome = h("div", { class: "outcome", hidden: true }, this.outcomeTitle, this.outcomeSub);
+  private lastOutcome = "";
+  private planBtn: HTMLButtonElement;
   private compass = new Compass();
   private headingBig = h("div", { class: "heading-big" }, "---°");
   private bearingText = h("div", { class: "bearing" });
@@ -86,6 +92,8 @@ export class LivePanel {
   private disarmBtn: HTMLButtonElement;
   private cmdMsg = h("div", { class: "msg-line" });
   private log = h("div", { class: "listview log", style: "height: 104px" });
+  private sample = h("div", { class: "row sample-line" }, h("span", { class: "note" }, "–"));
+  private sampleKey = "";
   private busy = false;
   private lastLogKey = "";
   private lastArm: string | undefined;
@@ -100,9 +108,10 @@ export class LivePanel {
     this.el = h("section", { class: "panel" },
       h("div", { class: "caption" }, h("h2", {}, "Live"),
         h("div", { class: "right" },
-          h("button", { class: "mini", type: "button", onclick: onSwitchView, title: "Back to planning (the boat is not affected)" }, "⇄ Plan view"))),
+          this.planBtn = h("button", { class: "mini", type: "button", onclick: onSwitchView, title: "Back to planning (the boat is not affected)" }, "⇄ Plan view"))),
       h("div", { class: "body" },
         this.band,
+        this.outcome,
         h("div", { class: "instrument" }, this.compass.el,
           h("div", { style: "display: flex; flex-direction: column; gap: 6px" },
             h("span", { class: "label" }, "HEADING"), this.headingBig, this.bearingText, this.position)),
@@ -114,8 +123,8 @@ export class LivePanel {
           this.cmdMsg),
         simSpeed,
         h("fieldset", { class: "group" },
-          h("legend", {}, "Latest sample", help("Sensor results from the boat come with milestone M6.")),
-          h("span", { class: "note" }, "–")),
+          h("legend", {}, "Latest sample", help("The boat's newest answer. It samples on its own during a mission; details on the Sensor page.")),
+          this.sample),
         h("fieldset", { class: "group" }, h("legend", {}, "Messages"), this.log)));
   }
 
@@ -137,6 +146,22 @@ export class LivePanel {
     setClass(this.band, "stale", !live);
     const total = route ? route.wp.length + 1 : 0; // waypoints + end
     setText(this.wpText, tel && tel.wp >= 0 && total ? `WP ${tel.wp + 1}/${total}` : "");
+
+    // How the mission ended: stays until the boat is armed again; pulses when it appears.
+    const out = missionOutcome(state);
+    this.outcome.hidden = !out;
+    if (out) {
+      setText(this.outcomeTitle, out.title);
+      setText(this.outcomeSub, out.sub);
+      for (const look of ["good", "warn", "bad"]) setClass(this.outcome, look, out.look === look);
+      if (out.title !== this.lastOutcome) {
+        this.outcome.classList.remove("pulse");
+        void this.outcome.offsetWidth; // restart the animation
+        this.outcome.classList.add("pulse");
+      }
+    }
+    setClass(this.planBtn, "attn", !!out); // the mission is over: point the way back
+    this.lastOutcome = out?.title ?? "";
 
     // Heading, target
     const target = route && tel && tel.wp >= 0 ? (tel.wp < route.wp.length ? route.wp[tel.wp] : route.end) : null;
@@ -167,6 +192,16 @@ export class LivePanel {
     setEnabled(this.startBtn, st.enabled, st.reason);
     const d = disarmButton(state);
     setEnabled(this.disarmBtn, d.enabled, d.reason); // never blocked by a pending command
+
+    // Latest sample: the boat's newest final answer
+    const smp = state.sensor.samples[0];
+    const sk = smp ? `${smp.test_seq}|${smp.ms}` : "";
+    if (sk !== this.sampleKey) {
+      this.sampleKey = sk;
+      this.sample.replaceChildren(...(smp
+        ? [saysBadge(smp.state), h("span", { class: "note" }, smp.label), h("span", { class: "note mono right" }, `#${smp.test_seq} · ${fmtClock(smp.ms)}`)]
+        : [h("span", { class: "note" }, "–")]));
+    }
 
     // Messages: the newest five lines
     const last = state.messages.slice(-5);

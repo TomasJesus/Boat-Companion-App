@@ -1,6 +1,6 @@
 // The Mission page: map + Plan view (edit, check, save, upload, arm) or Live view (start,
 // disarm). Switches to Live when the boat reports ARMED, never back by itself (PLAN.md 4.9).
-// Map, table and side panel are resizable; sizes are kept in localStorage.
+// Map, table and side panel are resizable and collapsible; kept in localStorage.
 
 import type { Connection } from "../../api/connection";
 import { CMD_START, whyText } from "../../api/protocol";
@@ -18,7 +18,7 @@ import { StartDialog } from "./startdialog";
 import { WaypointTable } from "./wptable";
 
 const LAYOUT_KEY = "boatcompanion.layout.v1";
-const DEFAULT_LAYOUT = { side: 330, sideLive: 420, table: 150 };
+const DEFAULT_LAYOUT = { side: 300, sideLive: 380, table: 140, sideHidden: false, tableHidden: false };
 type Layout = typeof DEFAULT_LAYOUT;
 
 function loadLayout(): Layout {
@@ -27,6 +27,11 @@ function loadLayout(): Layout {
   } catch {
     return { ...DEFAULT_LAYOUT };
   }
+}
+
+/** A small button at the right of a panel's caption. */
+function collapseButton(panel: HTMLElement, title: string, text: string, run: () => void): void {
+  panel.querySelector(".caption .right")?.append(h("button", { class: "mini collapse", type: "button", title, onclick: run }, text));
 }
 
 function typing(target: EventTarget | null): boolean {
@@ -46,6 +51,8 @@ export class MissionPage implements Page {
   private side: HTMLElement;
   private mapcol: HTMLElement;
   private splitY: HTMLElement;
+  private sideStrip: HTMLButtonElement;
+  private tableStrip: HTMLButtonElement;
   private layout = loadLayout();
   private view: MissionView;
   private lastArm: string | null | undefined;
@@ -77,8 +84,17 @@ export class MissionPage implements Page {
       reset: () => this.resize({ table: DEFAULT_LAYOUT.table }),
       sign: () => -1,
     });
-    this.mapcol = h("div", { class: "mapcol" }, mapBox, this.splitY, this.table.el);
-    this.el = h("div", { class: "mission" }, this.mapcol, splitX, this.side, this.dialog.el);
+    // Collapse: a button in the caption, a thin strip to bring the panel back.
+    // Only the Plan panel collapses; the Live panel holds DISARM and always stays.
+    const showSide = (hidden: boolean) => this.resize({ sideHidden: hidden });
+    const showTable = (hidden: boolean) => this.resize({ tableHidden: hidden });
+    this.sideStrip = h("button", { type: "button", class: "strip x", title: "Show the Plan panel", onclick: () => showSide(false) }, "‹ PLAN");
+    this.tableStrip = h("button", { type: "button", class: "strip y", title: "Show the waypoint table", onclick: () => showTable(false) }, "▴ WAYPOINTS");
+    collapseButton(this.plan.el, "Hide the Plan panel", "»", () => showSide(true));
+    collapseButton(this.table.el, "Hide the waypoint table", "▾", () => showTable(true));
+
+    this.mapcol = h("div", { class: "mapcol" }, mapBox, this.splitY, this.table.el, this.tableStrip);
+    this.el = h("div", { class: "mission" }, this.mapcol, splitX, this.side, this.sideStrip, this.dialog.el);
     this.map = new MissionMap(mapBox, this.editor);
     this.editor.onChange(() => this.map.renderPlan());
     this.applyLayout();
@@ -134,6 +150,8 @@ export class MissionPage implements Page {
     this.el.style.setProperty("--side-w", `${this.layout.side}px`);
     this.el.style.setProperty("--side-live-w", `${this.layout.sideLive}px`);
     this.el.style.setProperty("--table-h", `${this.layout.table}px`);
+    this.el.classList.toggle("side-hidden", this.layout.sideHidden);
+    this.el.classList.toggle("table-hidden", this.layout.tableHidden);
   }
 
   // ---------------------------------------------------------------- views

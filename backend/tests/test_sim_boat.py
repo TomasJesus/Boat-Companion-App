@@ -71,7 +71,9 @@ def test_boots_disarmed_and_idle(boat):
 
 def test_says_hello_when_the_link_comes_up(boat):
     boat.link_up()
-    assert boat.sent == [{"t": "hello", "proto": p.PROTO, "fw": "sim-2", "board": "sim", "boat": "sim-boat"}]
+    assert boat.sent[0] == {"t": "hello", "proto": p.PROTO, "fw": "sim-2", "board": "sim", "boat": "sim-boat"}
+    # then the sensor: its state and the stored calibration's summary
+    assert [m["t"] for m in boat.sent[1:]] == [p.SENSOR, p.CAL]
 
 
 def test_never_moves_while_disarmed(boat):
@@ -85,7 +87,7 @@ def test_never_moves_while_disarmed(boat):
 def test_a_resent_command_is_answered_again_but_not_done_twice(boat):
     boat.receive_line('{"t":"hello","id":7}')
     boat.receive_line('{"t":"hello","id":7}')
-    assert [m["t"] for m in boat.sent] == [p.HELLO, p.ACK, p.ACK]
+    assert [m["t"] for m in boat.sent] == [p.ACK, p.HELLO, p.ACK]  # the answer first, then what it caused
 
 
 def test_unknown_commands_are_refused(boat):

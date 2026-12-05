@@ -114,8 +114,8 @@ export class TopBar {
     const label = estopLabel(state.estop, state.socket === "open", state.linkConnected, now);
     setText(this.estopTitle, label.title);
     setText(this.estopSub, label.sub);
-    for (const look of ["sending", "unreachable", "confirmed", "nolink"]) setClass(this.estopButton, look, label.look === look);
-    setClass(this.estopFrame, "confirmed", label.look === "confirmed");
+    for (const look of ["sending", "unreachable", "confirmed", "stopped", "nolink"]) setClass(this.estopButton, look, label.look === look);
+    setClass(this.estopFrame, "stopped", label.look === "stopped");
     this.estopButton.title = "Stops the boat. One click, no confirmation; the app re-sends it until the boat confirms.";
   }
 

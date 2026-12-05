@@ -10,10 +10,11 @@ import { edit, movePoint, pointAt, pointName, routeOnBoat, sameRef, sequence, se
 import { isLive } from "../../state/stale";
 import type { MissionView } from "../../state/rules";
 import type { AppState } from "../../state/store";
-import { h } from "../../ui/dom";
+import { h, s } from "../../ui/dom";
 import { fmtLatLon, openMenu, openPositionForm, closeMenu, type MenuItem } from "../../ui/menu";
 import type { Editor, Tool } from "./editor";
 import { PlaceSearch } from "./search";
+import { wheelZoom } from "./wheelzoom";
 
 // Before there is a plan or a boat: Sønderborg (the simulator's home).
 const DEFAULT_CENTER: LatLon = [54.911, 9.785];
@@ -32,6 +33,16 @@ export const TOOLS: { tool: Tool; label: string; key: string; hint: string }[] =
   { tool: "area", label: "AREA", key: "A", hint: "Click the map to outline the area to cover" },
   { tool: "fence", label: "GEOFENCE", key: "G", hint: "Click the map to add geofence corners" },
 ];
+
+// Button icons (24 × 24): curved arrows for undo / redo, corners for fit, the boat.
+const UNDO_PATH = "M9 15 L4 10 L9 5 M4 10 H14 A5.5 5.5 0 0 1 14 21 H10";
+const REDO_PATH = "M15 15 L20 10 L15 5 M20 10 H10 A5.5 5.5 0 0 0 10 21 H14";
+const FIT_PATH = "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15";
+const BOAT_PATH = "M12 3 L18 20 L12 16 L6 20 Z";
+
+function arrow(d: string): SVGSVGElement {
+  return s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, s("path", { d }));
+}
 
 function icon(cls: string, text: string, size: number): L.DivIcon {
   return L.divIcon({ className: "", html: `<div class="mk ${cls}">${text}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
@@ -74,7 +85,8 @@ export class MissionMap {
   private legend: HTMLElement;
 
   constructor(private container: HTMLElement, private editor: Editor) {
-    this.map = L.map(container, { zoomControl: false, attributionControl: true }).setView(DEFAULT_CENTER, DEFAULT_ZOOM);
+    this.map = L.map(container, { zoomControl: false, attributionControl: true, scrollWheelZoom: false, zoomSnap: 0.25 }).setView(DEFAULT_CENTER, DEFAULT_ZOOM);
+    wheelZoom(this.map);
     const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
       attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -119,10 +131,10 @@ export class MissionMap {
     this.offlineChip.hidden = !failing;
   }
 
-  /** FIT and BOAT, under the zoom buttons. */
+  /** Fit and centre-on-boat, under the zoom buttons. */
   private addButtons(): void {
-    const button = (text: string, title: string, run: () => void) => {
-      const a = h("a", { href: "#", class: "text", title, role: "button" }, text);
+    const button = (path: string, title: string, run: () => void) => {
+      const a = h("a", { href: "#", class: "icon", title, role: "button", "aria-label": title }, arrow(path));
       a.addEventListener("click", (e) => {
         e.preventDefault();
         if (!a.classList.contains("leaflet-disabled")) run();
@@ -131,9 +143,9 @@ export class MissionMap {
     };
     const Buttons = L.Control.extend({
       onAdd: () => {
-        this.boatButton = button("BOAT", "Centre on the boat", () => this.map.setView(this.boat.getLatLng(), Math.max(this.map.getZoom(), 16)));
+        this.boatButton = button(BOAT_PATH, "Centre on the boat", () => this.map.setView(this.boat.getLatLng(), Math.max(this.map.getZoom(), 16)));
         this.boatButton.classList.add("leaflet-disabled");
-        const bar = h("div", { class: "leaflet-bar" }, button("FIT", "Show the whole route", () => this.fit()), this.boatButton);
+        const bar = h("div", { class: "leaflet-bar" }, button(FIT_PATH, "Show the whole route", () => this.fit()), this.boatButton);
         L.DomEvent.disableClickPropagation(bar);
         return bar;
       },
@@ -193,8 +205,8 @@ export class MissionMap {
     this.toolstrip.replaceChildren(
       ...TOOLS.map((t) => h("button", { type: "button", class: t.tool === e.tool ? "on" : "", title: `${t.hint} (${t.key}, Esc to stop)`, onclick: () => e.setTool(e.tool === t.tool ? null : t.tool) }, t.label)),
       h("span", { class: "sep" }),
-      h("button", { type: "button", title: "Undo (Ctrl+Z)", disabled: !e.canUndo, onclick: () => e.undo() }, "UNDO"),
-      h("button", { type: "button", title: "Redo (Ctrl+Y)", disabled: !e.canRedo, onclick: () => e.redo() }, "REDO"));
+      h("button", { type: "button", class: "icon", title: "Undo (Ctrl+Z)", "aria-label": "Undo", disabled: !e.canUndo, onclick: () => e.undo() }, arrow(UNDO_PATH)),
+      h("button", { type: "button", class: "icon", title: "Redo (Ctrl+Y)", "aria-label": "Redo", disabled: !e.canRedo, onclick: () => e.redo() }, arrow(REDO_PATH)));
     const tool = TOOLS.find((t) => t.tool === e.tool);
     this.hint.textContent = tool ? `${tool.hint} · Esc to stop` : "";
     this.hint.hidden = !tool || this.view !== "plan";

@@ -40,7 +40,9 @@ backend/
     paths.py           the data folder and its subfolders
     session_log.py     the session log file
     hub.py             joins the boat link and the browser(s): logs every line, forwards
-                       boat messages to the WebSocket, sends commands, reconnects the link
+                       boat messages to the WebSocket, sends commands (sensor commands
+                       with their checked fields), reconnects the link, keeps the latest
+                       sensor messages for a page that (re)connects, notes and labels
     routes_store.py    saved routes: GeoJSON files in the routes folder (M4)
     geocode.py         place search for the map: forwards to OSM Nominatim (1 request / s,
                        identifying User-Agent, cached; needs internet)
@@ -53,6 +55,8 @@ backend/
     sim.py             SimLink: passes encoded lines to and from sim.SimBoat (as on a wire)
   sim/
     boat.py            SimBoat: the simulated boat (states, rules, route, driving, geofence)
+    sensor.py          SimSensor: the bacteria sensor with canned data in the bench
+                       protocol's shapes (tests, confirmation sweep, calibration grid)
     geo.py             flat-earth geometry for the simulator (distance, bearing, inside)
   tests/
 ```
@@ -74,8 +78,8 @@ The backend, not the page, owns the E-stop, so it keeps going if the page is clo
 reloaded. One press: a new command id, sent every 0.5 s (same id) until the boat acknowledges
 it. States pushed to every browser: `sending` → `confirmed`; `unreachable` while the link is
 down (the press is kept and goes out the moment the link is back). Pressing again while
-unconfirmed sends it again at once. A confirmed E-stop stays shown until the boat reports it
-is armed again. E-stop is never refused by the backend, not even with the link down.
+unconfirmed sends it again at once. A confirmed E-stop shows "E-STOP CONFIRMED" for 5 s, then
+"STOPPED" (still the E-STOP button) until the boat reports it is armed again. E-stop is never refused by the backend, not even with the link down.
 
 ### 2.3 Simulator controls (for testing)
 
@@ -88,6 +92,11 @@ is armed again. E-stop is never refused by the backend, not even with the link d
 - `POST /api/sim/range {"in_range": false}`: take the boat out of range (and back) by hand.
 - When a route is stored, the simulated boat is put at its start point (as if carried there).
 - On a geofence breach the simulated boat stops and disarms (a guess: the real boat decides).
+- Sensor (M6): boots with a stored calibration; a test takes 2 s (4 phases), a confirmation
+  sweep 8 more runs, a calibration about 2 min at ×1 (1 s per grid step). Bench tests get a
+  random canned sample (clean / algae / bloom / borderline); on a mission the boat samples
+  every 30 s and the answer comes from canned bloom patches (~100 m) at its position. Its
+  refusal rules (on a mission, busy, test / calibration while armed) are a guess at the boat's.
 
 ### 2.4 Frontend modules (M3, M4)
 
@@ -99,15 +108,21 @@ frontend/src/
                        backend messages), connection.ts (the only module that talks to the
                        backend: WebSocket with auto-reconnect, commands + answers, REST)
   state/               store.ts (app state from envelopes, pure reducer), stale.ts (3 s),
-                       rules.ts (when Upload / Arm / Start / Disarm are possible, view switch,
-                       E-STOP label): pure functions with tests
+                       rules.ts (when Upload / Arm / Start / Disarm / sensor commands are
+                       possible, view switch, E-STOP label, mission outcome): pure functions
+                       with tests; sensor.ts (the sensor as the boat reports it)
   route/               the route editor's logic: model.ts (plan, edits, point references),
                        geo.ts, checks.ts, fence.ts (auto geofence), coverage.ts (cover an
                        area), coords.ts (typed coordinates), files.ts (GeoJSON / GPX)
   ui/                  dom.ts (tiny element builder, no framework), help.ts ("?" tips),
+                       tile.ts (instrument tile), says.ts (the boat's answer as a badge),
                        menu.ts (right-click menu), splitter.ts (resizable panes),
                        topbar.ts (tabs, boat chips, E-STOP), statusbar.ts, format.ts
-  pages/               page.ts (interface), placeholder.ts (Telemetry / Sensor / Runs for now),
+  pages/               page.ts (interface), placeholder.ts (Runs for now),
+                       telemetry/ (boat state tiles, out-of-range banner, link, notes and
+                       sample label, session log view with filters),
+                       sensor/ (commands, channel chart, current test's runs, recent
+                       samples, the boat's answer, calibration grid),
                        mission/ (index (layout, keys), editor (plan, undo / redo, tool,
                        selection, browser copy), mapview (Leaflet), search, planpanel,
                        wptable, livepanel, startdialog)
@@ -223,6 +238,13 @@ steps at any time:
    delete corners. It is the convex hull of start, waypoints and end, pushed outwards by the
    margin: simple and always valid; it may include land, which the user cuts away by editing.
 
+Layout: map, waypoint table and side panel are resizable; the Plan panel and the table can be
+collapsed to a thin strip (the Live panel cannot: it holds DISARM). The three Plan steps are
+open by default; clicking a step's name folds it, choosing a tool reopens its step. Compact,
+for mouse and keyboard on a laptop / desktop, not touch. Zoom: a wheel notch = one level; a
+trackpad pinch zooms smoothly (quarter levels), replacing Leaflet's wheel zoom, which jumped
+two levels. Both are animated like the +/- buttons, so tiles never blank out.
+
 Map editing (M4 refinements): a map click only adds a point while a **tool** is on (toolstrip
 or keys S / E / R / A / G; Esc turns it off), so panning never adds points. Click a marker to
 select it (also from the table), Delete removes it; right-click opens a small menu (edit
@@ -252,6 +274,9 @@ that fails the same checks (its own decision).
 
 - The boat **always sends all sensor data**: every reading, test result, detection result with
   its per-run details, calibration status and points. The app logs all of it.
+- The sensor messages reuse the bench protocol's shapes (PROTOCOL.md section 5); the boat's
+  `why` fields are shown as text, never interpreted. The only number the app picks out is
+  `chl_amber` as "signal" (the bench protocol names it the one signal that decides).
 - The Sensor page commands (LED test, single reading, test run, calibration, gain / test
   power) do not change *what* is sent. They make the boat **measure when asked** instead of
   deciding by itself when to measure. The resulting data arrives the same way as always.
@@ -306,8 +331,11 @@ ESP32 (M11).
   (instruments, Start, Disarm, track, messages). The view follows the arm state the boat
   reports: it switches to Live when the boat reports ARMED. A small switch in the panel
   caption changes the view by hand (not the intended way, so it is kept out of the way).
-  Proposal (not confirmed yet, built this way in M4): after disarm, E-stop or the end of the
-  mission it stays in Live (to keep showing where the boat is) until the user switches back.
+  Decided: after disarm, E-stop or the end of the mission it stays in Live (to keep showing
+  where the boat is) until the user switches back. A banner under the arm state then shows
+  how it ended, from the boat's event (mission complete / stopped by E-stop / left the
+  geofence / abandoned by disarm; mode STOPPED alone if the event was missed), pulsing when it
+  appears and kept until the boat is armed again; the "Plan view" switch is highlighted too.
 - **Arm** = one click, no dialog. **Start** = only after arming, one confirmation dialog.
   **Disarm** = one click, stops the boat at once. No other pop-ups: refusals and errors are
   shown inline.
@@ -340,8 +368,8 @@ export writes start, waypoints and end as a route.
 | M2 | Simulator: states, arm / start / disarm / E-stop rules, refusals, route upload, follows the route, disarms at the end, geofence stop, link loss; E-stop re-send and route upload in the backend | no (done) |
 | M3 | Frontend shell: pages, connection status, E-STOP bar (re-send state, confirmed / unreachable), stale marking | no (done) |
 | M4 | Mission page: map, checklist (start / end, route, geofence proposal + editing), checks, save / load / export, upload, Plan / Live views (switch on ARMED), Arm (one click), Start confirmation, Disarm, live track | no (done) |
-| M5 | Telemetry page | no |
-| M6 | Sensor page + canned sensor data in the simulator | no |
+| M5 | Telemetry page: boat state tiles with age, out-of-range banner, link details, session log with filters, notes and sample label | no (done) |
+| M6 | Sensor page + canned sensor data in the simulator: LED test, single reading, test run with the boat's confirmation runs, calibration with progress and grid, gain / LED power, refusals inline; latest sample in Live and Telemetry | no (done) |
 | M7 | Runs page: download (sim), completeness check, review on map, SD import, export GeoJSON / GPX / CSV | no |
 | M8 | Desktop executable | no |
 | M9 | Real protocol v1 agreed in `PROTOCOL.md`; temporary protocol removed; simulator updated | no |

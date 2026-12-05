@@ -37,7 +37,8 @@ export class PlanPanel {
   private nameInput: HTMLInputElement;
   private unsavedMark: HTMLElement;
   private steps = h("div", { class: "steps" });
-  private openStep: Step = "ends";
+  private closedSteps = new Set<Step>(); // all open by default; a header click hides one
+  private lastTool: Tool | null = null;
   private marginInput: HTMLInputElement;
   private spacingInput: HTMLInputElement;
   private passesInput: HTMLInputElement;
@@ -156,7 +157,10 @@ export class PlanPanel {
 
   private renderSteps(): void {
     const plan = this.editor.plan;
-    if (this.editor.tool) this.openStep = TOOL_STEP[this.editor.tool];
+    const tool = this.editor.tool;
+    // Choosing a tool (toolstrip, keys) opens its step if it was hidden.
+    if (tool && tool !== this.lastTool) this.closedSteps.delete(TOOL_STEP[tool]);
+    this.lastTool = tool;
     const info: Record<Step, string> = {
       ends: `${plan.start ? "S" : "–"} ${plan.end ? "E" : "–"}`,
       route: `${plan.wp.length} WP · ${fmtDistance(routeLength(sequence(plan)))}`,
@@ -165,22 +169,21 @@ export class PlanPanel {
     const children: HTMLElement[] = [];
     STEPS.forEach((step, i) => {
       const ok = stepPasses(this.checks, step);
-      const open = this.openStep === step;
-      children.push(h("button", { type: "button", class: `step${open ? " active" : ""}`, onclick: () => this.openStepTool(step) },
+      const open = !this.closedSteps.has(step);
+      const active = !!tool && TOOL_STEP[tool] === step;
+      children.push(h("button", { type: "button", class: `step${active ? " active" : ""}${open ? " open" : ""}`, "aria-expanded": String(open), title: open ? "Hide" : "Show", onclick: () => this.toggleStep(step) },
         h("span", { class: `tick${ok ? "" : " todo"}` }, ok ? "✓" : String(i + 1)),
-        h("span", { class: "label", style: "font-size: 13px; color: inherit" }, STEP_TITLES[step]),
-        h("span", { class: "info" }, info[step])));
+        h("span", { class: "label", style: "font-size: 11px; color: inherit" }, STEP_TITLES[step]),
+        h("span", { class: "info" }, info[step]),
+        h("span", { class: "fold" }, open ? "▾" : "▸")));
       if (open) children.push(this.stepDetail(step));
     });
     this.steps.replaceChildren(...children);
   }
 
-  /** A step header click: open the step and switch its tool on. */
-  private openStepTool(step: Step): void {
-    const plan = this.editor.plan;
-    this.openStep = step;
-    const tool: Tool = step === "ends" ? (!plan.start || plan.end ? "start" : "end") : step === "route" ? "route" : "fence";
-    this.editor.setTool(tool);
+  private toggleStep(step: Step): void {
+    if (!this.closedSteps.delete(step)) this.closedSteps.add(step);
+    this.renderSteps();
   }
 
   /** A button that switches a map tool on / off. */

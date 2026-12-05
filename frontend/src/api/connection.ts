@@ -80,7 +80,7 @@ export class Connection {
   }
 
   /** Ask the backend to send a command; resolves with the boat's answer. */
-  command(t: Command): Promise<CommandResult> {
+  command(t: Command, args?: Record<string, string | number>): Promise<CommandResult> {
     const ref = "c" + this.nextRef++;
     return new Promise((resolve) => {
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
@@ -89,7 +89,7 @@ export class Connection {
       }
       const timer = setTimeout(() => this.finish(ref, { ok: false, why: "no answer from the boat" }), ANSWER_TIMEOUT_MS);
       this.pending.set(ref, { resolve, timer, id: null });
-      this.socket.send(JSON.stringify({ kind: "cmd", t, ref }));
+      this.socket.send(JSON.stringify({ kind: "cmd", t, ref, args }));
     });
   }
 
@@ -97,6 +97,22 @@ export class Connection {
   estop(): boolean {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
     this.socket.send(JSON.stringify({ kind: "cmd", t: "estop" }));
+    return true;
+  }
+
+  /** A note for the session log. False when the backend is not connected. */
+  note(text: string): boolean {
+    return this.sendKind("note", text);
+  }
+
+  /** The sample label, written in front of every log line from now on (never sent to the boat). */
+  label(text: string): boolean {
+    return this.sendKind("label", text);
+  }
+
+  private sendKind(kind: string, text: string): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify({ kind, text }));
     return true;
   }
 

@@ -12,7 +12,10 @@ Behaviour (docs/PROTOCOL.md section 4):
   real boat will do, which is the boat's own decision;
 - `estop` always works, from any state, and is idempotent;
 - keeps going when the link drops (the link decides what arrives, not the boat);
-- a command re-sent with the same id is answered again but not done twice.
+- a command re-sent with the same id is answered again but not done twice;
+- the bacteria sensor (sim/sensor.py): sensor commands are refused on a mission, when the
+  boat takes a sample on its own every SAMPLE_EVERY_S; starting a mission stops a bench test,
+  an E-stop stops any sensor work.
 
 Simulator-only conveniences (a real boat does not do these):
 - when a route is stored while the boat is not on a mission, the boat is put at the route's
@@ -29,6 +32,7 @@ from typing import Any
 
 import protocol as p
 from sim import geo
+from sim.sensor import SimSensor
 
 FIRMWARE = "sim-2"
 BOARD = "sim"
@@ -40,6 +44,8 @@ CRUISE_SPEED = 1.5  # m/s
 ARRIVED_WITHIN = 1.0  # metres: a waypoint counts as reached
 BATTERY_DRAIN_IDLE = 0.002  # percent per second
 BATTERY_DRAIN_MISSION = 0.02  # percent per second
+
+SAMPLE_EVERY_S = 30.0  # on a mission the boat takes a sample this often (simulated seconds)
 
 # How many answered command ids to remember, so a re-sent command is answered again but not
 # done twice. More than a whole route upload; old ids are forgotten.
@@ -79,14 +85,19 @@ class SimBoat:
         self.route_id: str | None = None
         self.next_wp = -1  # index into waypoints + [end]; -1 when not on a mission
 
+        self.sensor = SimSensor(self._send, lambda: (self.lat, self.lon), self._ms)
+        self._since_sample = 0.0
+        self._held: list[dict[str, Any]] | None = None  # messages a command caused, sent after its ack
+
         self._upload: dict[str, Any] | None = None  # a route upload in progress
         self._answered: OrderedDict[int, dict[str, Any]] = OrderedDict()
 
     # ---- link side ----
 
     def link_up(self) -> None:
-        """The app has connected: introduce ourselves."""
+        """The app has connected: introduce ourselves (and the sensor)."""
         self._send(self._hello())
+        self.sensor.hello()
 
     def link_down(self) -> None:
         """The app is gone. The boat carries on with whatever it was doing."""
@@ -113,6 +124,14 @@ class SimBoat:
             await asyncio.sleep(period)
 
     def _advance(self, seconds: float) -> None:
+        self._move(seconds)
+        self.sensor.advance(seconds)
+        if self.mode == p.MODE_MISSION:
+            self._since_sample += seconds
+            if self._since_sample >= SAMPLE_EVERY_S and self.sensor.sample():
+                self._since_sample = 0.0
+
+    def _move(self, seconds: float) -> None:
         on_mission = self.mode == p.MODE_MISSION
         drain = BATTERY_DRAIN_MISSION if on_mission else BATTERY_DRAIN_IDLE
         self.battery = max(0.0, self.battery - drain * seconds)
@@ -188,13 +207,22 @@ class SimBoat:
             p.ROUTE_CHUNK: self._cmd_route_chunk,
             p.ROUTE_END: self._cmd_route_end,
         }.get(cmd)
-        why, events = handler(msg) if handler else (p.WHY_UNKNOWN, [])
+        self._held = []
+        try:
+            if cmd in p.SENSOR_COMMANDS:
+                why, events = self._cmd_sensor(cmd, msg)
+            else:
+                why, events = handler(msg) if handler else (p.WHY_UNKNOWN, [])
+        finally:
+            held, self._held = self._held, None
 
         ack: dict[str, Any] = {"t": p.ACK, "id": cmd_id, "cmd": cmd, "ok": why is None}
         if why is not None:
             ack["why"] = why
         self._remember(cmd_id, ack)
         self._send(ack)
+        for m in held:
+            self._send(m)
         for what, text in events:
             self._event(what, text)
 
@@ -219,8 +247,10 @@ class SimBoat:
             return p.WHY_NOT_ARMED, []
         if self.mode == p.MODE_MISSION:
             return None, []  # already running
+        self.sensor.abort()  # the boat's own sampling takes over
         self.mode = p.MODE_MISSION
         self.next_wp = 0
+        self._since_sample = 0.0
         return None, [(p.EV_STARTED, f"route {self.route_id}")]
 
     def _cmd_disarm(self, _msg: dict[str, Any]) -> CommandResult:
@@ -234,7 +264,12 @@ class SimBoat:
         if self.mode == p.MODE_STOPPED and self.arm == p.ARM_DISARMED:
             return None, []  # already stopped: idempotent
         self._stop(p.MODE_STOPPED)
+        self.sensor.abort()
         return None, [(p.EV_ESTOP, "")]
+
+    def _cmd_sensor(self, cmd: str, msg: dict[str, Any]) -> CommandResult:
+        why = self.sensor.command(cmd, msg, on_mission=self.mode == p.MODE_MISSION, armed=self.arm == p.ARM_ARMED)
+        return why, []
 
     def _cmd_route_begin(self, msg: dict[str, Any]) -> CommandResult:
         if self.arm == p.ARM_ARMED:
@@ -313,5 +348,8 @@ class SimBoat:
         return int(self._clock() * 1000)
 
     def _send(self, msg: dict[str, Any]) -> None:
+        if self._held is not None:
+            self._held.append(msg)
+            return
         if self.on_line is not None:
             self.on_line(p.encode(msg))

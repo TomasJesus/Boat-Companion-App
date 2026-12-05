@@ -32,14 +32,16 @@ export interface BoatRoute {
 export interface Status {
   app: string;
   proto: string;
-  link: { kind: string; description: string; connected: boolean; sim?: { in_range: boolean; time_factor?: number } };
+  link: { kind: string; description: string; connected: boolean; since_ms?: number | null; sim?: { in_range: boolean; time_factor?: number } };
   data_dir: string | null;
   log_file: string | null;
   log_error: string | null;
+  label?: string;
   boat: { hello: Hello | null; tel: Telemetry | null; tel_pc_ms: number | null };
   estop: EstopInfo;
   upload: UploadInfo | null;
   boat_route: BoatRoute | null;
+  sensor?: BoatMessage[]; // the latest sensor messages, to replay in order
 }
 
 export type Envelope =
@@ -52,6 +54,8 @@ export type Envelope =
   | ({ kind: "estop"; pc_ms: number } & EstopInfo)
   | ({ kind: "upload"; pc_ms: number } & UploadInfo)
   | { kind: "boat_route"; pc_ms: number; route: BoatRoute }
+  | { kind: "note"; pc_ms: number; text: string }
+  | { kind: "label"; pc_ms: number; text: string }
   | { kind: "cmd_sent"; ref: string | null; id: number; t: string }
   | { kind: "cmd_failed"; ref: string | null; t: string; why: string }
   | { kind: "error"; why: string };

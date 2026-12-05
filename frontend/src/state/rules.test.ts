@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { EstopInfo } from "../api/envelopes";
 import type { Telemetry } from "../api/protocol";
 import { tel } from "../test/fixtures";
-import { armButton, disarmButton, estopLabel, initialView, startButton, uploadButton, viewAfter } from "./rules";
+import { ESTOP_CONFIRMED_SHOW_MS, sensorButtons, armButton, disarmButton, estopLabel, initialView, missionOutcome, startButton, uploadButton, viewAfter } from "./rules";
+import { emptySensor, reduceSensor } from "./sensor";
 import { initialState, type AppState } from "./store";
 
 const NOW = 100_000;
@@ -81,10 +82,59 @@ describe("E-STOP label", () => {
     expect(estopLabel({ ...idle, state: "confirmed", since_ms: NOW - 2000 }, true, true, NOW).sub).toContain("2.0 s ago");
   });
 
+  it("shows CONFIRMED for a few seconds, then STOPPED", () => {
+    const at = (age: number) => estopLabel({ ...idle, state: "confirmed", since_ms: NOW - age }, true, true, NOW);
+    expect(at(ESTOP_CONFIRMED_SHOW_MS - 1).look).toBe("confirmed");
+    expect(at(ESTOP_CONFIRMED_SHOW_MS + 1)).toMatchObject({ title: "STOPPED", sub: "", look: "stopped" });
+    expect(estopLabel({ ...idle, state: "confirmed" }, true, true, NOW).look).toBe("stopped"); // no time known
+  });
+
   it("says when it cannot reach the boat", () => {
     expect(estopLabel({ ...idle, state: "unreachable" }, true, false, NOW)).toMatchObject({ title: "E-STOP PENDING", look: "unreachable" });
     expect(estopLabel(idle, true, false, NOW)).toMatchObject({ look: "nolink", sub: "boat out of reach" });
     expect(estopLabel(idle, false, false, NOW).sub).toMatch(/app offline/);
     expect(estopLabel(idle, true, true, NOW)).toMatchObject({ title: "E-STOP", look: "ready" });
+  });
+});
+
+describe("mission outcome", () => {
+  it("shows how the boat stopped, until it is armed again", () => {
+    const end = (what: string) => ({ missionEnd: { what, pcMs: NOW } });
+    expect(missionOutcome(boat({ mode: "idle" }, end("mission_done")))).toMatchObject({ title: "MISSION COMPLETE", look: "good" });
+    expect(missionOutcome(boat({ mode: "stopped" }, end("estop")))).toMatchObject({ title: "STOPPED BY E-STOP", look: "bad" });
+    expect(missionOutcome(boat({ mode: "stopped" }, end("fence")))?.title).toMatch(/GEOFENCE/);
+    expect(missionOutcome(boat({ mode: "idle" }, end("disarmed")))).toMatchObject({ look: "warn" });
+    expect(missionOutcome(boat({ arm: "armed", mode: "ready" }, end("estop")))).toBeNull();
+  });
+
+  it("uses the boat's mode when the event was missed", () => {
+    expect(missionOutcome(boat({ mode: "stopped" }))).toMatchObject({ title: "STOPPED" });
+    expect(missionOutcome(boat({ mode: "idle" }))).toBeNull();
+  });
+});
+
+describe("sensor buttons", () => {
+  const sensor = (fields = {}) => reduceSensor(emptySensor(), { t: "sensor", led: "off", duty: { blue: 60, amber: 40 }, busy: false, calibrating: false, cal: true, cal_match: true, gain: "64x", fs: 18000, sensor_ok: true, ...fields });
+
+  it("follow the sensor state the boat reports", () => {
+    const idle = sensorButtons(boat({}, { sensor: sensor() }), NOW);
+    expect(idle.test.enabled && idle.led.enabled && idle.cal.enabled).toBe(true);
+    expect(idle.abort.enabled).toBe(false);
+    const busy = sensorButtons(boat({}, { sensor: sensor({ busy: true, calibrating: true }) }), NOW);
+    expect(busy.test.reason).toMatch(/calibration/);
+    expect(busy.abort.enabled).toBe(true);
+  });
+
+  it("are off on a mission (the boat samples on its own) and without a link", () => {
+    const mission = sensorButtons(boat({ arm: "armed", mode: "mission" }, { sensor: sensor() }), NOW);
+    expect(mission.led.enabled || mission.test.enabled || mission.abort.enabled).toBe(false);
+    expect(mission.get.enabled).toBe(true);
+    expect(sensorButtons(boat({}, { sensor: sensor(), linkConnected: false }), NOW).get.enabled).toBe(false);
+  });
+
+  it("need a working sensor to measure", () => {
+    const broken = sensorButtons(boat({}, { sensor: sensor({ sensor_ok: false }) }), NOW);
+    expect(broken.read.reason).toMatch(/not working/);
+    expect(broken.led.enabled).toBe(true);
   });
 });

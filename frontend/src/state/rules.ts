@@ -3,9 +3,12 @@
 // - Start: only once the boat reports armed; asks once.
 // - Disarm: one click while armed. E-STOP: always pressable, label shows what the boat confirmed.
 // - View: to Live when the boat reports ARMED; never back by itself.
+// - Sensor: buttons follow the sensor state the boat reports; the boat still decides (refusals).
+// - Outcome: how the last mission ended (the boat's events), highlighted until the next arming.
 
-import { ARM_ARMED, ARM_DISARMED, MODE_READY } from "../api/protocol";
+import { ARM_ARMED, ARM_DISARMED, EV_DISARMED, EV_ESTOP, EV_FENCE, EV_MISSION_DONE, MODE_MISSION, MODE_READY, MODE_STOPPED } from "../api/protocol";
 import type { EstopInfo } from "../api/envelopes";
+import { fmtClock } from "../ui/format";
 import { formatAge, isLive } from "./stale";
 import type { AppState } from "./store";
 
@@ -85,8 +88,10 @@ export function viewAfter(current: MissionView, previousArm: string | null | und
 export interface EstopLabel {
   title: string;
   sub: string;
-  look: "ready" | "sending" | "unreachable" | "confirmed" | "nolink";
+  look: "ready" | "sending" | "unreachable" | "confirmed" | "stopped" | "nolink";
 }
+
+export const ESTOP_CONFIRMED_SHOW_MS = 5000; // "E-STOP CONFIRMED", then "STOPPED" until armed
 
 export function estopLabel(estop: EstopInfo, socketOpen: boolean, linkConnected: boolean, nowMs: number): EstopLabel {
   switch (estop.state) {
@@ -95,12 +100,64 @@ export function estopLabel(estop: EstopInfo, socketOpen: boolean, linkConnected:
     case "unreachable":
       return { title: "E-STOP PENDING", sub: socketOpen ? "can't reach the boat" : "app offline", look: "unreachable" };
     case "confirmed": {
-      const since = estop.since_ms === null ? "" : ` · ${formatAge(Math.max(0, nowMs - estop.since_ms))} ago`;
-      return { title: "E-STOP CONFIRMED", sub: "boat stopped" + since, look: "confirmed" };
+      const age = estop.since_ms === null ? null : Math.max(0, nowMs - estop.since_ms);
+      if (age !== null && age < ESTOP_CONFIRMED_SHOW_MS) return { title: "E-STOP CONFIRMED", sub: `boat stopped · ${formatAge(age)} ago`, look: "confirmed" };
+      return { title: "STOPPED", sub: "", look: "stopped" };
     }
     default:
       if (!socketOpen) return { title: "E-STOP", sub: "app offline: can't send", look: "nolink" };
       if (!linkConnected) return { title: "E-STOP", sub: "boat out of reach", look: "nolink" };
       return { title: "E-STOP", sub: "", look: "ready" };
   }
+}
+
+// ---- Mission outcome (Live view banner) ----
+
+export interface Outcome {
+  title: string;
+  sub: string;
+  look: "good" | "warn" | "bad";
+}
+
+/** How the last mission ended, from the boat's event; mode STOPPED alone also counts
+ *  (the event may have been sent out of range). Null while armed or when nothing happened. */
+export function missionOutcome(state: AppState): Outcome | null {
+  if (state.tel?.arm === ARM_ARMED) return null;
+  const end = state.missionEnd;
+  const at = end ? fmtClock(end.pcMs) : "";
+  switch (end?.what) {
+    case EV_MISSION_DONE:
+      return { title: "MISSION COMPLETE", sub: `end point reached · ${at}`, look: "good" };
+    case EV_ESTOP:
+      return { title: "STOPPED BY E-STOP", sub: at, look: "bad" };
+    case EV_FENCE:
+      return { title: "STOPPED: LEFT THE GEOFENCE", sub: at, look: "bad" };
+    case EV_DISARMED:
+      return { title: "MISSION ABANDONED", sub: `disarmed · ${at}`, look: "warn" };
+  }
+  if (state.tel?.mode === MODE_STOPPED) return { title: "STOPPED", sub: "", look: "bad" };
+  return null;
+}
+
+// ---- Sensor page ----
+
+export type SensorAction = "led" | "read" | "test" | "cal" | "abort" | "set" | "get";
+
+/** Which sensor commands make sense now. Anything else the boat may still refuse (shown inline). */
+export function sensorButtons(state: AppState, nowMs: number): Record<SensorAction, ButtonState> {
+  const all = (b: ButtonState): Record<SensorAction, ButtonState> => ({ led: b, read: b, test: b, cal: b, abort: b, set: b, get: b });
+  const problem = linkProblem(state, nowMs);
+  if (problem) return all(no(problem));
+  const st = state.sensor.state;
+  if (!st) return { ...all(no("no sensor state from the boat yet")), get: yes };
+  if (state.tel?.mode === MODE_MISSION) {
+    return { ...all(no("on a mission the boat measures on its own")), get: yes };
+  }
+  const busy = st.busy ? no(st.calibrating ? "a calibration is running" : "a test is running") : yes;
+  const working = st.sensor_ok ? busy : no("the sensor is not working");
+  return {
+    led: busy, set: busy, read: working, test: working, cal: working,
+    abort: st.busy ? yes : no("nothing is running"),
+    get: yes,
+  };
 }

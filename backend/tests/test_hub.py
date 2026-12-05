@@ -196,3 +196,40 @@ async def test_long_outages_are_reported_now_and_then_not_every_attempt(tmp_path
         "link: still cannot connect after 15 attempts: not in range",
         "link: still cannot connect after 30 attempts: not in range",
     ]
+
+
+async def test_sensor_commands_carry_only_their_own_fields(running):
+    queue = running.subscribe()
+    drain(queue)
+    reply = await running.handle_client_message(
+        {"kind": "cmd", "t": p.S_LED, "args": {"led": "blue", "id": 99, "t": "arm", "x": 1}})
+    assert reply["kind"] == "cmd_sent"
+    await settle()
+    tx = next(e for e in drain(queue) if e["kind"] == "tx")
+    assert tx["msg"] == {"t": p.S_LED, "id": reply["id"], "led": "blue"}
+
+
+async def test_a_reconnecting_page_gets_the_sensor_picture(running):
+    await running.handle_client_message({"kind": "cmd", "t": p.S_READ})
+    await settle()
+    replay = running.status()["sensor"]
+    assert [m["t"] for m in replay[:2]] == [p.SENSOR, p.CAL]  # sent with the boat's hello
+    assert replay[-1]["t"] == p.READING
+
+
+async def test_notes_and_labels_reach_the_log_and_every_page(running):
+    queue = running.subscribe()
+    drain(queue)
+    await running.handle_client_message({"kind": "note", "text": "  lost sight behind the island "})
+    await running.handle_client_message({"kind": "label", "text": "site 3"})
+    await running.handle_client_message({"kind": "note", "text": "   "})  # empty: ignored
+    envelopes = drain(queue)
+    assert [(e["kind"], e["text"]) for e in envelopes] == [("note", "lost sight behind the island"), ("label", "site 3")]
+    assert running.status()["label"] == "site 3"
+    rows = [(row[1], row[2], row[3]) for row in log_lines(running.log)]
+    assert ("unlabelled", "NOTE", "lost sight behind the island") in rows
+    assert ("site 3", "LABEL", "site 3") in rows
+
+
+async def test_status_says_since_when_the_link_is_up(running):
+    assert isinstance(running.status()["link"]["since_ms"], int)

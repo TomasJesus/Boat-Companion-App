@@ -13,14 +13,16 @@
 - `src/api/`: `protocol.ts` (every protocol name; TEMPORARY protocol until M9),
   `envelopes.ts` (browser <-> backend messages), `connection.ts` (the ONLY module that talks
   to the backend: WebSocket + REST).
-- `src/state/`: `store.ts` (pure reducer), `stale.ts`, `rules.ts` (button and view rules).
+- `src/state/`: `store.ts` (pure reducer), `sensor.ts` (sensor reducer), `stale.ts`,
+  `rules.ts` (button and view rules, sensor buttons, mission outcome).
 - `src/route/`: plan model, geometry, checks, auto geofence, cover area, coordinate parsing,
   GeoJSON / GPX.
 - `src/ui/`: `dom.ts` (`h()` element builder, no framework), `help.ts` ("?" tips, float on
-  `<body>`), `menu.ts` (right-click menu), `splitter.ts`, top bar with E-STOP, status bar,
-  number formatting.
+  `<body>`), `menu.ts` (right-click menu), `splitter.ts`, `tile.ts` (instrument tile),
+  `says.ts` (the boat's answer as a badge), top bar with E-STOP, status bar, number formatting.
 - `src/pages/`: `mission/` (map, place search, Plan / Live panels, waypoint table, Start
-  dialog) and placeholders for Telemetry (M5), Sensor (M6), Runs (M7).
+  dialog), `telemetry/` (state tiles, link, notes / label, log view), `sensor/` (commands,
+  channel chart, calibration grid) and a placeholder for Runs (M7).
 - Tests sit next to the code (`*.test.ts`); shared test data in `src/test/fixtures.ts`.
 
 ## Rules
@@ -38,6 +40,7 @@
   screen; explanations go behind a `help()` "?".
 - The app displays, the boat decides: no computing, filtering or judging of sensor data.
 - Map clicks add points only while a tool is on; Esc turns it off.
+- Desktop first (mouse, keyboard, trackpad), not touch: compact controls and text.
 - Place search only on Enter (Nominatim policy: no search-as-you-type).
 - TypeScript, strict. Unit tests with Vitest; DOM tests use the jsdom environment
   (`// @vitest-environment jsdom` at the top of the file).

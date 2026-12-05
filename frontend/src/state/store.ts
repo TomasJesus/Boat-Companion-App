@@ -3,6 +3,11 @@
 
 import type { BoatRoute, EstopInfo, Envelope, UploadInfo } from "../api/envelopes";
 import {
+  ARM_ARMED,
+  EV_DISARMED,
+  EV_ESTOP,
+  EV_FENCE,
+  EV_MISSION_DONE,
   EV_STARTED,
   MODE_MISSION,
   MSG_EVENT,
@@ -12,12 +17,13 @@ import {
   type LatLon,
   type Telemetry,
 } from "../api/protocol";
+import { emptySensor, isSensorType, reduceSensor, type SensorData } from "./sensor";
 
 export type SocketState = "connecting" | "open" | "closed";
 
 export interface LogLine {
   pcMs: number;
-  kind: "RX" | "TX" | "BAD" | "INFO" | "WARN";
+  kind: "RX" | "TX" | "BAD" | "INFO" | "WARN" | "NOTE" | "LABEL";
   text: string;
 }
 
@@ -26,9 +32,11 @@ export interface AppState {
   linkKind: string | null; // "sim", later "serial" / "ble"
   linkConnected: boolean; // backend <-> boat
   linkText: string;
+  linkSincePcMs: number | null; // when the link last came up
   simInRange: boolean | null; // simulator only
   simTimeFactor: number | null; // simulator only: simulated time × this
   logFile: string | null;
+  label: string; // the sample label in front of every log line
   proto: string | null;
   hello: Hello | null;
   tel: Telemetry | null;
@@ -37,14 +45,16 @@ export interface AppState {
   upload: UploadInfo | null;
   boatRoute: BoatRoute | null;
   missionStartPcMs: number | null; // the boat's "started" event, if seen
+  missionEnd: { what: string; pcMs: number } | null; // how the boat last stopped; cleared when armed
   track: LatLon[]; // positions while on a mission (since the last start seen by this page)
+  sensor: SensorData;
   messages: LogLine[]; // the newest lines, for the Messages list
   rx: number;
   tx: number;
   bad: number;
 }
 
-export const MAX_MESSAGES = 200;
+export const MAX_MESSAGES = 1000;
 export const MAX_TRACK = 20000;
 
 export function initialState(): AppState {
@@ -53,9 +63,11 @@ export function initialState(): AppState {
     linkKind: null,
     linkConnected: false,
     linkText: "",
+    linkSincePcMs: null,
     simInRange: null,
     simTimeFactor: null,
     logFile: null,
+    label: "unlabelled",
     proto: null,
     hello: null,
     tel: null,
@@ -64,7 +76,9 @@ export function initialState(): AppState {
     upload: null,
     boatRoute: null,
     missionStartPcMs: null,
+    missionEnd: null,
     track: [],
+    sensor: emptySensor(),
     messages: [],
     rx: 0,
     tx: 0,
@@ -77,6 +91,12 @@ function addLine(state: AppState, line: LogLine): LogLine[] {
   return messages.length > MAX_MESSAGES ? messages.slice(-MAX_MESSAGES) : messages;
 }
 
+/** Events that end a mission. A plain disarm only counts while on a mission. */
+function isStop(what: unknown, state: AppState): boolean {
+  if (what === EV_MISSION_DONE || what === EV_ESTOP || what === EV_FENCE) return true;
+  return what === EV_DISARMED && state.tel?.mode === MODE_MISSION;
+}
+
 /** Apply one envelope from the backend. Unknown envelopes leave the state unchanged. */
 export function reduce(state: AppState, env: Envelope): AppState {
   switch (env.kind) {
@@ -86,6 +106,10 @@ export function reduce(state: AppState, env: Envelope): AppState {
         linkKind: env.link.kind,
         linkConnected: env.link.connected,
         linkText: env.link.description,
+        linkSincePcMs: env.link.since_ms ?? null,
+        label: env.label ?? state.label,
+        // The backend's sensor picture replaces ours (it saw every message).
+        sensor: (env.sensor ?? []).reduce(reduceSensor, emptySensor()),
         simInRange: env.link.sim ? env.link.sim.in_range : null,
         simTimeFactor: env.link.sim ? env.link.sim.time_factor ?? 1 : null,
         logFile: env.log_file,
@@ -107,6 +131,7 @@ export function reduce(state: AppState, env: Envelope): AppState {
       if (isTelemetry(msg)) {
         next.tel = msg;
         next.telPcMs = env.pc_ms;
+        if (msg.arm === ARM_ARMED) next.missionEnd = null;
         if (msg.mode === MODE_MISSION) {
           const last = next.track[next.track.length - 1];
           if (!last || last[0] !== msg.lat || last[1] !== msg.lon) {
@@ -119,6 +144,10 @@ export function reduce(state: AppState, env: Envelope): AppState {
         // A new mission: a new track, starting where the boat is now.
         next.missionStartPcMs = env.pc_ms;
         next.track = state.tel ? [[state.tel.lat, state.tel.lon]] : [];
+      } else if (msg.t === MSG_EVENT && isStop(msg.what, state)) {
+        next.missionEnd = { what: msg.what as string, pcMs: env.pc_ms };
+      } else if (isSensorType(msg.t)) {
+        next.sensor = reduceSensor(state.sensor, msg);
       }
       return next;
     }
@@ -131,10 +160,15 @@ export function reduce(state: AppState, env: Envelope): AppState {
         ...state,
         linkConnected: env.connected,
         linkText: env.text,
+        linkSincePcMs: env.connected ? env.pc_ms : null,
         messages: addLine(state, { pcMs: env.pc_ms, kind: "INFO", text: (env.connected ? "connected: " : "disconnected: ") + env.text }),
       };
     case "link_error":
       return { ...state, messages: addLine(state, { pcMs: env.pc_ms, kind: "WARN", text: env.text }) };
+    case "note":
+      return { ...state, messages: addLine(state, { pcMs: env.pc_ms, kind: "NOTE", text: env.text }) };
+    case "label":
+      return { ...state, label: env.text, messages: addLine(state, { pcMs: env.pc_ms, kind: "LABEL", text: env.text }) };
     case "estop":
       return { ...state, estop: { state: env.state, id: env.id, attempts: env.attempts, since_ms: env.since_ms } };
     case "upload":
