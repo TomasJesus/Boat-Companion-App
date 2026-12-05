@@ -20,7 +20,12 @@
   routes `GET /api/routes`, `GET /api/routes/{file}`, `PUT /api/routes/{name}`, `GET /api/geocode?q=`, the built
   frontend from `frontend/dist`), `routes_store.py` (route GeoJSON files: safe file names,
   atomic save, list), `geocode.py` (place search via OSM Nominatim: max 1 request / s,
-  identifying User-Agent, cached; tests use a fake fetch, never the internet). Later: REST for runs / logs.
+  identifying User-Agent, cached; tests use a fake fetch, never the internet).
+  Runs (M7): `run_data.py` (reads a run file), `runs_store.py` (`runs\<id>\`: run.jsonl,
+  meta.json, partial.json; SD import; safe ids), `run_export.py` (GeoJSON / GPX / CSV);
+  endpoints `GET /api/runs`, `GET /api/runs/{id}`, `POST /api/runs/{id}/download`,
+  `POST /api/runs/import?name=`, `GET /api/runs/{id}/export/{kind}`, `POST /api/runs/{id}/open`,
+  `GET /api/sim/sd/{id}` (simulator only). Later: REST for logs.
 - `boat_link/`: the only code that talks to the boat. `base.py`: `BoatLink` (`connect`,
   `disconnect`, `send(message)`, `startup` / `shutdown`; events `LinkConnected`,
   `LinkDisconnected`, `LinkMessage`, `LinkBadLine`, `LinkError` to listeners).
@@ -30,6 +35,7 @@
   disarm / E-stop rules and refusals, route upload, drives straight legs, disarms at the end,
   stops on a geofence breach, samples with the sensor on a mission. `sim/sensor.py`:
   `SimSensor`, canned sensor data in the bench protocol's shapes (jobs follow sim time).
+  `sim/runs.py`: `SimRun`, the simulated SD card (every mission recorded, sent in chunks).
   `sim/geo.py`: flat-earth geometry. `SimLink.set_in_range()` and
   `POST /api/sim/range` take it out of range (PLAN.md 2.3).
 - Data folder: `Documents\BoatCompanion\` (platformdirs), `--data-dir` overrides. Tests use

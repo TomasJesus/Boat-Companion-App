@@ -7,20 +7,23 @@ header = not a browser (tests, scripts): allowed.
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+import os
+import subprocess
+import sys
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import __version__
-from app import routes_store
+from app import routes_store, run_data, run_export, runs_store
 from app.geocode import GeocodeError, Geocoder
-from app.hub import Hub, UploadBusy
+from app.hub import DownloadBusy, Hub, UploadBusy
 from boat_link.sim import SimLink
 
 # Vite's dev server (npm run dev) proxies to the backend from here.
@@ -48,6 +51,19 @@ class RouteIn(BaseModel):
     fence: list[LatLon]
 
 
+def open_in_file_manager(path: Path) -> None:
+    """Show a folder in Explorer (Finder, the file manager): the user's own files."""
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa: S606 - a folder we made, opened for the user
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+
+
+def attachment(text: str, file_name: str, media_type: str) -> Response:
+    return Response(text.encode("utf-8"), media_type=media_type + "; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{file_name}"'})
+
+
 class SimRangeIn(BaseModel):
     in_range: bool
 
@@ -62,7 +78,9 @@ def create_app(
     allowed_origins: set[str],
     frontend_dir: Path | None = None,
     routes_dir: Path | None = None,
+    runs_dir: Path | None = None,
     geocoder: Geocoder | None = None,
+    open_folder: Callable[[Path], None] = open_in_file_manager,
 ) -> FastAPI:
     places = geocoder or Geocoder()
 
@@ -128,6 +146,75 @@ def create_app(
         hub.log.info(f"route saved: {file}")
         return {"file": file}
 
+    # ---- runs (downloaded from the boat or imported from its SD card) ----
+
+    def runs_folder() -> Path:
+        if runs_dir is None:
+            raise HTTPException(status_code=404, detail="no runs folder")
+        return runs_dir
+
+    def run_or_404(run_id: str) -> tuple[Path, str]:
+        try:
+            base = runs_store.folder(runs_folder(), run_id)
+            return base, runs_store.run_text(runs_folder(), run_id)
+        except runs_store.RunFileError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail="no such run") from e
+
+    @app.get("/api/runs", dependencies=[Depends(own_pages_only)])
+    def list_runs() -> dict[str, Any]:
+        return {"runs": runs_store.list_runs(runs_folder())}
+
+    @app.get("/api/runs/{run_id}", dependencies=[Depends(own_pages_only)])
+    def load_run(run_id: str) -> dict[str, Any]:
+        run_or_404(run_id)
+        return runs_store.load(runs_folder(), run_id)
+
+    @app.post("/api/runs/{run_id}/download", dependencies=[Depends(own_pages_only)])
+    async def download_run(run_id: str) -> dict[str, Any]:
+        """Download (or resume) a run from the boat. Progress goes out as "download" envelopes."""
+        try:
+            return await hub.download_run(run_id, runs_folder())
+        except DownloadBusy as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+        except runs_store.RunFileError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.post("/api/runs/import", dependencies=[Depends(own_pages_only)])
+    async def import_run(request: Request, name: str = "run.jsonl") -> dict[str, Any]:
+        """A run file from the boat's SD card (the raw file as the request body)."""
+        body = await request.body()
+        if len(body) > runs_store.MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=413, detail="file too large for a run")
+        try:
+            meta = runs_store.import_sd(runs_folder(), name, body.decode("utf-8", errors="replace"))
+        except runs_store.RunFileError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        hub.log.info(f"run imported from the SD card: {meta['id']} ({name[:80]})")
+        return meta
+
+    @app.get("/api/runs/{run_id}/export/{kind}", dependencies=[Depends(own_pages_only)])
+    def export_run(run_id: str, kind: str) -> Response:
+        """Writes the export into the run's folder and returns it as a download."""
+        if kind not in run_export.EXPORTS:
+            raise HTTPException(status_code=404, detail="no such export")
+        base, text = run_or_404(run_id)
+        name, media = run_export.EXPORTS[kind]
+        out = run_export.export(kind, run_id, run_data.parse(text))
+        file_name = name.format(id=run_id)
+        try:
+            (base / file_name).write_text(out, encoding="utf-8", newline="\n")
+        except OSError as e:
+            hub.log.warn(f"export not saved in the run folder: {e}")
+        return attachment(out, file_name, media)
+
+    @app.post("/api/runs/{run_id}/open", dependencies=[Depends(own_pages_only)])
+    def open_run_folder(run_id: str) -> dict[str, Any]:
+        base, _ = run_or_404(run_id)
+        open_folder(base)
+        return {"folder": str(base)}
+
     @app.get("/api/geocode", dependencies=[Depends(own_pages_only)])
     async def geocode(q: str = "") -> dict[str, Any]:
         """Place search for the map (Nominatim, needs internet)."""
@@ -153,6 +240,16 @@ def create_app(
         hub.log.info(f"simulator: time x{body.time_factor:g} (set by the user)")
         hub.link.boat.time_factor = body.time_factor
         return {"time_factor": body.time_factor}
+
+    @app.get("/api/sim/sd/{run_id}", dependencies=[Depends(own_pages_only)])
+    def sim_sd_file(run_id: str) -> Response:
+        """Simulator only: the simulated boat's SD card file of a run (to test the SD import)."""
+        if not isinstance(hub.link, SimLink):
+            raise HTTPException(status_code=404, detail="not running the simulator")
+        run = next((r for r in hub.link.boat.runs if r.id == run_id), None)
+        if run is None:
+            raise HTTPException(status_code=404, detail="no such run on the simulated boat")
+        return attachment(run.text(), f"{run.id}.jsonl", "application/x-ndjson")
 
     @app.websocket("/ws")
     async def live(websocket: WebSocket) -> None:

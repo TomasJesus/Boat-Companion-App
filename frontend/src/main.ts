@@ -11,7 +11,7 @@ import "./styles.css";
 import { Connection } from "./api/connection";
 import { MissionPage } from "./pages/mission";
 import type { Page } from "./pages/page";
-import { placeholderPage } from "./pages/placeholder";
+import { RunsPage } from "./pages/runs";
 import { SensorPage } from "./pages/sensor";
 import { TelemetryPage } from "./pages/telemetry";
 import { Store } from "./state/store";
@@ -28,7 +28,7 @@ const pages: Record<string, Page> = {
   mission: new MissionPage(store, connection),
   telemetry: new TelemetryPage(store, connection),
   sensor: new SensorPage(store, connection),
-  runs: placeholderPage("Runs", "M7"),
+  runs: new RunsPage(store, connection),
 };
 
 const topBar = new TopBar(store, connection);

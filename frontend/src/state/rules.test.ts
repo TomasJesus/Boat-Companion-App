@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { EstopInfo } from "../api/envelopes";
 import type { Telemetry } from "../api/protocol";
 import { tel } from "../test/fixtures";
-import { ESTOP_CONFIRMED_SHOW_MS, sensorButtons, armButton, disarmButton, estopLabel, initialView, missionOutcome, startButton, uploadButton, viewAfter } from "./rules";
+import { ESTOP_CONFIRMED_SHOW_MS, downloadButton, runsListButton, sensorButtons, armButton, disarmButton, estopLabel, initialView, missionOutcome, startButton, uploadButton, viewAfter } from "./rules";
 import { emptySensor, reduceSensor } from "./sensor";
 import { initialState, type AppState } from "./store";
 
@@ -136,5 +136,17 @@ describe("sensor buttons", () => {
     const broken = sensorButtons(boat({}, { sensor: sensor({ sensor_ok: false }) }), NOW);
     expect(broken.read.reason).toMatch(/not working/);
     expect(broken.led.enabled).toBe(true);
+  });
+});
+
+describe("run download buttons", () => {
+  it("need a live link and allow one download at a time", () => {
+    expect(downloadButton(boat(), NOW).enabled).toBe(true);
+    expect(runsListButton(boat(), NOW).enabled).toBe(true);
+    expect(downloadButton(boat({}, { linkConnected: false }), NOW).reason).toMatch(/not connected/);
+    expect(runsListButton(boat({}, { telPcMs: NOW - 10_000 }), NOW).enabled).toBe(false);
+    const busy = boat({}, { download: { run: "r1", state: "sending", got: 3, total: 9, why: null } });
+    expect(downloadButton(busy, NOW).reason).toMatch(/running/);
+    expect(downloadButton(boat({ arm: "armed", mode: "mission" }), NOW).enabled).toBe(true); // the boat decides
   });
 });

@@ -15,7 +15,10 @@ Behaviour (docs/PROTOCOL.md section 4):
 - a command re-sent with the same id is answered again but not done twice;
 - the bacteria sensor (sim/sensor.py): sensor commands are refused on a mission, when the
   boat takes a sample on its own every SAMPLE_EVERY_S; starting a mission stops a bench test,
-  an E-stop stops any sensor work.
+  an E-stop stops any sensor work;
+- the SD card (sim/runs.py): every mission is recorded from start until the boat stops, also
+  out of range; `runs` lists the runs, `run_get` sends one in chunks (paced, lost when the
+  link drops, like a radio).
 
 Simulator-only conveniences (a real boat does not do these):
 - when a route is stored while the boat is not on a mission, the boat is put at the route's
@@ -26,12 +29,13 @@ Simulator-only conveniences (a real boat does not do these):
 
 import asyncio
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Any
 
 import protocol as p
 from sim import geo
+from sim.runs import KEEP_RUNS, SimRun, run_id
 from sim.sensor import SimSensor
 
 FIRMWARE = "sim-2"
@@ -44,6 +48,11 @@ CRUISE_SPEED = 1.5  # m/s
 ARRIVED_WITHIN = 1.0  # metres: a waypoint counts as reached
 BATTERY_DRAIN_IDLE = 0.002  # percent per second
 BATTERY_DRAIN_MISSION = 0.02  # percent per second
+
+CHUNKS_PER_TICK = 100  # run download: ~20 kB per second, about what BLE manages
+STEP_S = 1.0  # simulated seconds per movement step (and per position record on the SD card)
+RECORDED = frozenset({p.EVENT}) | p.SENSOR_MESSAGES  # what goes on the SD card besides positions
+STOP_EVENTS = frozenset({p.EV_MISSION_DONE, p.EV_ESTOP, p.EV_FENCE, p.EV_DISARMED})
 
 SAMPLE_EVERY_S = 30.0  # on a mission the boat takes a sample this often (simulated seconds)
 
@@ -88,6 +97,9 @@ class SimBoat:
         self.sensor = SimSensor(self._send, lambda: (self.lat, self.lon), self._ms)
         self._since_sample = 0.0
         self._held: list[dict[str, Any]] | None = None  # messages a command caused, sent after its ack
+        self.runs: list[SimRun] = []  # the SD card, oldest first
+        self._run: SimRun | None = None  # being recorded
+        self._outbox: deque[dict[str, Any]] = deque()  # run chunks waiting to go out
 
         self._upload: dict[str, Any] | None = None  # a route upload in progress
         self._answered: OrderedDict[int, dict[str, Any]] = OrderedDict()
@@ -100,7 +112,8 @@ class SimBoat:
         self.sensor.hello()
 
     def link_down(self) -> None:
-        """The app is gone. The boat carries on with whatever it was doing."""
+        """The app is gone. The boat carries on with whatever it was doing (a download stops)."""
+        self._outbox.clear()
 
     def receive_line(self, line: str) -> None:
         """One line from the app (without its newline). Bad lines get an `error` answer."""
@@ -116,6 +129,8 @@ class SimBoat:
         """`dt` seconds of real time have passed: move, then send telemetry."""
         self._advance(dt * self.time_factor)
         self._send(self.telemetry())
+        for _ in range(min(CHUNKS_PER_TICK, len(self._outbox))):
+            self._send(self._outbox.popleft())
 
     async def run(self, period: float = 1.0) -> None:
         """Run the boat until cancelled: one tick per period."""
@@ -124,12 +139,18 @@ class SimBoat:
             await asyncio.sleep(period)
 
     def _advance(self, seconds: float) -> None:
-        self._move(seconds)
-        self.sensor.advance(seconds)
-        if self.mode == p.MODE_MISSION:
-            self._since_sample += seconds
-            if self._since_sample >= SAMPLE_EVERY_S and self.sensor.sample():
-                self._since_sample = 0.0
+        # In steps, so samples happen where the boat is and the SD card gets a position per step.
+        while seconds > 1e-9:
+            step = min(STEP_S, seconds)
+            seconds -= step
+            self._move(step)
+            self.sensor.advance(step)
+            if self.mode == p.MODE_MISSION:
+                self._since_sample += step
+                if self._since_sample >= SAMPLE_EVERY_S and self.sensor.sample():
+                    self._since_sample = 0.0
+            if self._run is not None:
+                self._run.add(self.telemetry(real_time=False))
 
     def _move(self, seconds: float) -> None:
         on_mission = self.mode == p.MODE_MISSION
@@ -165,7 +186,9 @@ class SimBoat:
 
     # ---- messages ----
 
-    def telemetry(self) -> dict[str, Any]:
+    def telemetry(self, real_time: bool = True) -> dict[str, Any]:
+        """`real_time`: speed in m per real second (the live link, matches the map); the SD
+        card records the boat's own speed."""
         return {
             "t": p.TEL,
             "ms": self._ms(),
@@ -175,7 +198,7 @@ class SimBoat:
             "lon": round(self.lon, 6),
             "fix": True,
             "hdg": round(self.heading) % 360,
-            "spd": round(self.speed * self.time_factor, 2),  # m per real second
+            "spd": round(self.speed * (self.time_factor if real_time else 1), 2),
             "bat": round(self.battery),
             "route": self.route_id,
             "wp": self.next_wp,
@@ -206,6 +229,8 @@ class SimBoat:
             p.ROUTE_BEGIN: self._cmd_route_begin,
             p.ROUTE_CHUNK: self._cmd_route_chunk,
             p.ROUTE_END: self._cmd_route_end,
+            p.RUNS: self._cmd_runs,
+            p.RUN_GET: self._cmd_run_get,
         }.get(cmd)
         self._held = []
         try:
@@ -248,6 +273,11 @@ class SimBoat:
         if self.mode == p.MODE_MISSION:
             return None, []  # already running
         self.sensor.abort()  # the boat's own sampling takes over
+        if self.route is not None:
+            ms = self._ms()
+            self._run = SimRun(run_id(ms, {r.id for r in self.runs}), ms, self.route_id, self.route)
+            self.runs = [*self.runs, self._run][-KEEP_RUNS:]
+            self._run.add(self.telemetry(real_time=False))  # where the mission starts
         self.mode = p.MODE_MISSION
         self.next_wp = 0
         self._since_sample = 0.0
@@ -266,6 +296,29 @@ class SimBoat:
         self._stop(p.MODE_STOPPED)
         self.sensor.abort()
         return None, [(p.EV_ESTOP, "")]
+
+    def _cmd_runs(self, _msg: dict[str, Any]) -> CommandResult:
+        newest = [r.info() for r in reversed(self.runs[-p.MAX_RUNS_LISTED:])]
+        self._send({"t": p.RUNS, "runs": newest})
+        return None, []
+
+    def _cmd_run_get(self, msg: dict[str, Any]) -> CommandResult:
+        run = next((r for r in self.runs if r.id == msg.get("run")), None)
+        if run is None:
+            return p.WHY_NO_RUN, []
+        if not run.done:
+            return p.WHY_ON_MISSION, []  # still being recorded
+        text = run.text()
+        pieces = p.split_chunks(text)
+        start = msg.get("from", 0)
+        if not (isinstance(start, int) and not isinstance(start, bool) and 0 <= start <= len(pieces)):
+            return p.WHY_BAD, []
+        # A new request replaces one that is still going out.
+        self._outbox = deque({"t": p.RUN_CHUNK, "run": run.id, "i": i, "n": len(pieces), "d": pieces[i]}
+                             for i in range(start, len(pieces)))
+        self._outbox.append({"t": p.RUN_END, "run": run.id, "n": len(pieces),
+                             "len": len(text.encode("utf-8")), "crc": p.crc32_hex(text)})
+        return None, []
 
     def _cmd_sensor(self, cmd: str, msg: dict[str, Any]) -> CommandResult:
         why = self.sensor.command(cmd, msg, on_mission=self.mode == p.MODE_MISSION, armed=self.arm == p.ARM_ARMED)
@@ -338,6 +391,10 @@ class SimBoat:
         if text:
             msg["text"] = text
         self._send(msg)
+        if self._run is not None and what in STOP_EVENTS:
+            self._run.add(self.telemetry(real_time=False))  # where it stopped
+            self._run.close(msg["ms"], what)
+            self._run = None
 
     def _remember(self, cmd_id: int, ack: dict[str, Any]) -> None:
         self._answered[cmd_id] = ack
@@ -348,6 +405,8 @@ class SimBoat:
         return int(self._clock() * 1000)
 
     def _send(self, msg: dict[str, Any]) -> None:
+        if self._run is not None and msg["t"] in RECORDED:
+            self._run.add(msg)  # the SD card gets it whether or not the radio does
         if self._held is not None:
             self._held.append(msg)
             return

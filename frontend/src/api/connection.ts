@@ -2,6 +2,7 @@
 // Pages never fetch on their own; they call these functions.
 
 import type { BoatRoute, Envelope } from "./envelopes";
+import type { DownloadResult, ExportKind, RunMeta, RunReview } from "./runs";
 import { isAck, type Command } from "./protocol";
 import type { Store } from "../state/store";
 
@@ -136,13 +137,14 @@ function defaultUrl(): string {
 
 // ---- REST ----
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** `body` is sent as JSON; `raw` as it is (a file's text). */
+async function call<T>(method: string, path: string, body?: unknown, raw?: string): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: raw !== undefined ? { "Content-Type": "text/plain; charset=utf-8" } : body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
     });
   } catch {
     throw new Error("the app's backend is not reachable");
@@ -179,4 +181,12 @@ export const api = {
   geocode: (q: string) => call<{ results: Place[] }>("GET", "/api/geocode?q=" + encodeURIComponent(q)).then((r) => r.results),
   simSpeed: (timeFactor: number) => call<{ time_factor: number }>("POST", "/api/sim/speed", { time_factor: timeFactor }),
   simRange: (inRange: boolean) => call<{ in_range: boolean }>("POST", "/api/sim/range", { in_range: inRange }),
+  // Runs (stored in the data folder's runs\)
+  listRuns: () => call<{ runs: RunMeta[] }>("GET", "/api/runs").then((r) => r.runs),
+  getRun: (id: string) => call<RunReview>("GET", "/api/runs/" + encodeURIComponent(id)),
+  downloadRun: (id: string) => call<DownloadResult>("POST", `/api/runs/${encodeURIComponent(id)}/download`),
+  importRun: (fileName: string, text: string) => call<RunMeta & { already?: boolean }>("POST", "/api/runs/import?name=" + encodeURIComponent(fileName), undefined, text),
+  openRunFolder: (id: string) => call<{ folder: string }>("POST", `/api/runs/${encodeURIComponent(id)}/open`),
+  exportUrl: (id: string, kind: ExportKind) => `/api/runs/${encodeURIComponent(id)}/export/${kind}`,
+  simSdUrl: (id: string) => "/api/sim/sd/" + encodeURIComponent(id), // simulator only
 };

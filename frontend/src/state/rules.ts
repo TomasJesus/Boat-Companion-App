@@ -4,6 +4,7 @@
 // - Disarm: one click while armed. E-STOP: always pressable, label shows what the boat confirmed.
 // - View: to Live when the boat reports ARMED; never back by itself.
 // - Sensor: buttons follow the sensor state the boat reports; the boat still decides (refusals).
+// - Runs: download / list only with a live link; one download at a time.
 // - Outcome: how the last mission ended (the boat's events), highlighted until the next arming.
 
 import { ARM_ARMED, ARM_DISARMED, EV_DISARMED, EV_ESTOP, EV_FENCE, EV_MISSION_DONE, MODE_MISSION, MODE_READY, MODE_STOPPED } from "../api/protocol";
@@ -30,6 +31,20 @@ function linkProblem(state: AppState, nowMs: number): string | null {
   if (!state.linkConnected) return "the boat is not connected";
   if (!isLive(state, nowMs)) return "no fresh data from the boat";
   return null;
+}
+
+/** Download / resume a run from the boat. The boat refuses a run it is still recording. */
+export function downloadButton(state: AppState, nowMs: number): ButtonState {
+  const problem = linkProblem(state, nowMs);
+  if (problem) return no(problem);
+  if (state.download?.state === "sending") return no("a download is running");
+  return yes;
+}
+
+/** Ask the boat for its runs. */
+export function runsListButton(state: AppState, nowMs: number): ButtonState {
+  const problem = linkProblem(state, nowMs);
+  return problem ? no(problem) : yes;
 }
 
 export function uploadButton(state: AppState, nowMs: number, checksPass: boolean): ButtonState {

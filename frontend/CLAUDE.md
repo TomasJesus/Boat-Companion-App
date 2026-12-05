@@ -12,17 +12,20 @@
 - `src/main.ts`: shell (top bar, pages by URL hash, status bar, 0.5 s tick).
 - `src/api/`: `protocol.ts` (every protocol name; TEMPORARY protocol until M9),
   `envelopes.ts` (browser <-> backend messages), `connection.ts` (the ONLY module that talks
-  to the backend: WebSocket + REST).
+  to the backend: WebSocket + REST), `runs.ts` (stored run types).
 - `src/state/`: `store.ts` (pure reducer), `sensor.ts` (sensor reducer), `stale.ts`,
   `rules.ts` (button and view rules, sensor buttons, mission outcome).
 - `src/route/`: plan model, geometry, checks, auto geofence, cover area, coordinate parsing,
   GeoJSON / GPX.
 - `src/ui/`: `dom.ts` (`h()` element builder, no framework), `help.ts` ("?" tips, float on
   `<body>`), `menu.ts` (right-click menu), `splitter.ts`, `tile.ts` (instrument tile),
-  `says.ts` (the boat's answer as a badge), top bar with E-STOP, status bar, number formatting.
+  `says.ts` (the boat's answer as a badge), `panes.ts` (resizable side columns), top bar with
+  E-STOP, status bar, number formatting.
 - `src/pages/`: `mission/` (map, place search, Plan / Live panels, waypoint table, Start
   dialog), `telemetry/` (state tiles, link, notes / label, log view), `sensor/` (commands,
-  channel chart, calibration grid) and a placeholder for Runs (M7).
+  channel chart, calibration grid), `runs/` (stored runs, the boat's list with download /
+  resume, SD import, run map with the boat's sample dots and the heat map (`heatmap.ts`,
+  a labelled visualisation), completeness, exports).
 - Tests sit next to the code (`*.test.ts`); shared test data in `src/test/fixtures.ts`.
 
 ## Rules

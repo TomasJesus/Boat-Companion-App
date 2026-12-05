@@ -34,7 +34,19 @@ CALPT = "calpt"      # one calibrated setting (LED, gain, duty)
 CAL = "cal"          # calibration summary
 
 SENSOR_MESSAGES = frozenset({SENSOR, READING, TEST, DETECT, CALPT, CAL})
-BOAT_MESSAGES = frozenset({HELLO, TEL, ACK, EVENT, ERROR}) | SENSOR_MESSAGES
+
+# Run download (Runs page, M7). RUNS is also the command that asks for the list.
+RUNS = "runs"            # the runs stored on the boat
+RUN_CHUNK = "run_chunk"  # run, i, n, d: a piece of a run file
+RUN_END = "run_end"      # run, n, len, crc: the last piece was sent
+
+BOAT_MESSAGES = frozenset({HELLO, TEL, ACK, EVENT, ERROR, RUNS, RUN_CHUNK, RUN_END}) | SENSOR_MESSAGES
+
+# Records only found in a run file (the boat's SD card), not on the live link.
+RUN_HEADER = "run"         # first line: id, ms, route id, start, end, fence
+RUN_WP = "run_wp"          # the route's waypoints, up to RUN_WP_PER_LINE per line
+RUN_CLOSE = "run_close"    # last line: ms, why, lines (lines before this one)
+RUN_WP_PER_LINE = 30
 
 # ---- app -> boat commands (every command carries an integer "id") ----
 PING = "ping"
@@ -57,7 +69,8 @@ S_SET = "s_set"      # gain, duty_blue, duty_amber (any of them)
 S_GET = "s_get"      # send the sensor state and the stored calibration again
 
 SENSOR_COMMANDS = frozenset({S_LED, S_READ, S_TEST, S_CAL, S_ABORT, S_SET, S_GET})
-COMMANDS = frozenset({HELLO, PING, ARM, START, DISARM, ESTOP, ROUTE_BEGIN, ROUTE_CHUNK, ROUTE_END}) | SENSOR_COMMANDS
+RUN_GET = "run_get"  # run, optional from: send a run file in chunks (RUNS asks for the list)
+COMMANDS = frozenset({HELLO, PING, ARM, START, DISARM, ESTOP, ROUTE_BEGIN, ROUTE_CHUNK, ROUTE_END, RUNS, RUN_GET}) | SENSOR_COMMANDS
 
 # The fields each command may carry besides "t" and "id".
 COMMAND_FIELDS: dict[str, frozenset[str]] = {
@@ -100,6 +113,7 @@ WHY_CHECKSUM = "checksum"
 WHY_ON_MISSION = "on_mission"
 WHY_BUSY = "busy"
 WHY_NO_SENSOR = "no_sensor"
+WHY_NO_RUN = "no_run"
 WHY_BAD_JSON = "bad_json"
 WHY_NO_TYPE = "no_type"
 WHY_TOO_LONG = "too_long"
@@ -110,6 +124,9 @@ MAX_FENCE_CORNERS = 30
 CHUNK_SIZE = 200  # characters of route text per route_chunk
 MAX_CHUNKS = 64
 MAX_ROUTE_ID = 16  # characters
+
+# ---- run download ----
+MAX_RUNS_LISTED = 10  # newest runs in a "runs" message
 
 
 class ProtocolError(ValueError):

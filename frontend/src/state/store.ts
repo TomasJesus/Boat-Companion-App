@@ -1,7 +1,7 @@
 // The app's picture of the boat, built only from what the backend forwards.
 // `reduce` is pure (state + envelope -> state); Store holds the state and notifies views.
 
-import type { BoatRoute, EstopInfo, Envelope, UploadInfo } from "../api/envelopes";
+import type { BoatRoute, DownloadInfo, EstopInfo, Envelope, UploadInfo } from "../api/envelopes";
 import {
   ARM_ARMED,
   EV_DISARMED,
@@ -13,6 +13,8 @@ import {
   MSG_EVENT,
   MSG_HELLO,
   isTelemetry,
+  runsList,
+  type BoatRunInfo,
   type Hello,
   type LatLon,
   type Telemetry,
@@ -48,6 +50,8 @@ export interface AppState {
   missionEnd: { what: string; pcMs: number } | null; // how the boat last stopped; cleared when armed
   track: LatLon[]; // positions while on a mission (since the last start seen by this page)
   sensor: SensorData;
+  boatRuns: BoatRunInfo[] | null; // the boat's last "runs" answer; null until asked
+  download: DownloadInfo | null; // the last run download
   messages: LogLine[]; // the newest lines, for the Messages list
   rx: number;
   tx: number;
@@ -79,6 +83,8 @@ export function initialState(): AppState {
     missionEnd: null,
     track: [],
     sensor: emptySensor(),
+    boatRuns: null,
+    download: null,
     messages: [],
     rx: 0,
     tx: 0,
@@ -120,6 +126,8 @@ export function reduce(state: AppState, env: Envelope): AppState {
         estop: env.estop,
         upload: env.upload,
         boatRoute: env.boat_route,
+        boatRuns: env.boat_runs ?? null,
+        download: env.download ?? null,
       };
     case "rx": {
       const next: AppState = {
@@ -148,6 +156,9 @@ export function reduce(state: AppState, env: Envelope): AppState {
         next.missionEnd = { what: msg.what as string, pcMs: env.pc_ms };
       } else if (isSensorType(msg.t)) {
         next.sensor = reduceSensor(state.sensor, msg);
+      } else {
+        const runs = runsList(msg);
+        if (runs) next.boatRuns = runs;
       }
       return next;
     }
@@ -175,6 +186,8 @@ export function reduce(state: AppState, env: Envelope): AppState {
       return { ...state, upload: { route: env.route, state: env.state, done: env.done, total: env.total, why: env.why } };
     case "boat_route":
       return { ...state, boatRoute: env.route };
+    case "download":
+      return { ...state, download: { run: env.run, state: env.state, got: env.got, total: env.total, why: env.why } };
     default:
       return state; // cmd_sent / cmd_failed / error are handled by the connection
   }

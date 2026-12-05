@@ -23,6 +23,7 @@ import type { AppState, Store } from "../../state/store";
 import { h, setClass, setEnabled, setText } from "../../ui/dom";
 import { fmtClock } from "../../ui/format";
 import { help } from "../../ui/help";
+import { sidePanes } from "../../ui/panes";
 import { saysBadge } from "../../ui/says";
 import { Tile } from "../../ui/tile";
 import type { Page } from "../page";
@@ -137,11 +138,13 @@ export class SensorPage implements Page {
       h("div", { class: "row" }, this.calState), this.calLabel, this.grid.el);
     cal.right.append(this.getBtn);
 
-    this.el = h("div", { class: "sensor" },
-      h("div", { class: "col" }, commands.el),
+    this.el = h("div", { class: "sensor" });
+    const bars = sidePanes(this.el, { key: "boatcompanion.panes.sensor", left: 220, right: 300, middle: 380 });
+    this.el.append(
+      h("div", { class: "col" }, commands.el), bars.left!,
       h("div", { class: "col" },
         h("div", { class: "tiles4" }, this.sensorTile.el, this.ledTile.el, this.gainTile.el, this.calTile.el),
-        chartPanel.el, runs.el, samples.el),
+        chartPanel.el, runs.el, samples.el), bars.right!,
       h("div", { class: "col" }, says.el, cal.el));
 
     store.subscribe((state) => {

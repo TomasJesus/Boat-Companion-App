@@ -8,6 +8,7 @@ import type { AppState, Store } from "../../state/store";
 import { h, setClass, setEnabled, setText } from "../../ui/dom";
 import { fmtClock, fmtDuration, fmtHeading } from "../../ui/format";
 import { help } from "../../ui/help";
+import { sidePanes } from "../../ui/panes";
 import { saysBadge } from "../../ui/says";
 import { Tile } from "../../ui/tile";
 import type { Page } from "../page";
@@ -96,10 +97,10 @@ export class TelemetryPage implements Page {
           h("div", { class: "row" }, this.labelInput, this.labelBtn)),
         this.noteMsg));
 
-    this.el = h("div", { class: "telemetry" }, this.banner,
-      h("div", { class: "tele-grid" },
-        h("div", { class: "col" }, statePanel, logPanel),
-        h("div", { class: "col" }, linkPanel, notePanel)));
+    const grid = h("div", { class: "tele-grid" });
+    const bars = sidePanes(grid, { key: "boatcompanion.panes.telemetry", right: 290, middle: 700 });
+    grid.append(h("div", { class: "col" }, statePanel, logPanel), bars.right!, h("div", { class: "col" }, linkPanel, notePanel));
+    this.el = h("div", { class: "telemetry" }, this.banner, grid);
 
     store.subscribe((state) => {
       this.state = state;

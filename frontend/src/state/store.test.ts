@@ -116,4 +116,16 @@ describe("store", () => {
     expect(s.label).toBe("site 3");
     expect(s.messages.slice(-2).map((m) => m.kind)).toEqual(["NOTE", "LABEL"]);
   });
+
+  it("keeps the boat's runs list and the download progress", () => {
+    const runs = [{ id: "r1", ms: 1, end_ms: 2, lines: 5, len: 300, crc: "abcd1234", done: true }, { bad: true }];
+    let s = apply(initialState(), { kind: "rx", pc_ms: 1, line: "", msg: { t: "runs", runs } });
+    expect(s.boatRuns?.map((r) => r.id)).toEqual(["r1"]); // the unusable entry is left out
+    s = apply(s, { kind: "download", pc_ms: 2, run: "r1", state: "sending", got: 25, total: 40, why: null });
+    expect(s.download).toEqual({ run: "r1", state: "sending", got: 25, total: 40, why: null });
+    const status = statusEnv(true);
+    if (status.kind === "status") s = apply(s, { ...status, boat_runs: [], download: null });
+    expect(s.boatRuns).toEqual([]);
+    expect(s.download).toBeNull();
+  });
 });

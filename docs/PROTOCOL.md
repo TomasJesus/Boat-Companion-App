@@ -73,8 +73,7 @@ Route text (before chunking): compact JSON
 geofence corners, 64 chunks; `route` id at most 16 characters (the app uses `r` + the CRC).
 The boat also refuses (`bad`) a route with a point outside its own geofence.
 
-Sensor commands are in section 5. Run download (M7) reuses the chunking above; it is added
-here when that milestone starts.
+Sensor commands are in section 5, run download in section 6.
 
 A command's answer comes first: the `ack`, then any messages the command caused (e.g. `hello`
 after the `hello` command, `sensor` after `s_led`).
@@ -131,7 +130,41 @@ Refusals (`ack` `why`): `on_mission` (every sensor command but `s_get` while on 
 `s_cal` while armed: the boat may be started), `no_sensor`, `bad`. Which commands are refused
 when is the boat's decision; these are the simulator's.
 
-## 6. Example
+## 6. Runs (Runs page, M7)
+
+### 6.1 The run file (the boat's SD card)
+
+The boat records every mission from `start` until it stops (`mission_done`, `estop`, `fence`,
+`disarmed`), also out of range: the SD card is the complete record. One file per run, JSON
+Lines, the same message shapes as the live link plus three records of its own:
+
+| `t` | Where | Fields |
+|---|---|---|
+| `run` | first line | `id` (at most 16 characters), `ms` (start), `route` (id), `start`, `end`, `fence` |
+| `run_wp` | after `run` | `i` (index of the first), `wp` (up to 30 waypoints per line) |
+| `run_close` | last line | `ms`, `why` (the stop event), `lines` (lines before this one) |
+
+In between: `tel` (the boat's own position record, about once a second; `spd` is the boat's
+speed), every `event`, and all sensor messages (section 5). A file is complete when its
+`run_close` is there and `lines` matches; an SD import is checked that way.
+
+### 6.2 Download
+
+| Direction | `t` | Fields |
+|---|---|---|
+| app → boat | `runs` | `id`: the boat answers `ack`, then `runs` |
+| boat → app | `runs` | `runs`: the newest 10, newest first: `id`, `ms`, `end_ms`, `lines`, `len` (bytes), `crc`, `done` |
+| app → boat | `run_get` | `id`, `run`, optional `from` (first chunk, default 0): `ack`, then the chunks |
+| boat → app | `run_chunk` | `run`, `i`, `n` (chunk count), `d` (up to 200 characters of the file) |
+| boat → app | `run_end` | `run`, `n`, `len`, `crc` (CRC-32 of the whole file, as for routes) |
+
+Refusals: `no_run` (unknown id), `on_mission` (the run is still being recorded), `bad`. A
+new `run_get` replaces one still going out; the boat stops sending when the link drops. The
+app marks a run complete only when every chunk arrived and `len` and `crc` match; otherwise
+it keeps the chunks and resumes with `from` = the first missing chunk. The simulator sends
+about 100 chunks per second.
+
+## 7. Example
 
 ```
 app → {"t":"hello","id":1}

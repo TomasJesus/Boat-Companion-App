@@ -6,6 +6,9 @@
 - E-stop: sent again every ESTOP_RESEND seconds (same id) until the boat confirms it, also
   across link drops; while the link is down the browsers are told it cannot reach the boat.
 - Route upload: route_begin, the chunks, route_end, each one waiting for its ack.
+- Run download: run_get, then the boat's chunks until run_end. Chunks go into the session log
+  but not to the browsers (a "download" envelope reports progress). Complete only when every
+  chunk arrived and length and CRC match; otherwise the chunks are kept for a resume.
 - The link is (re)connected automatically. Reconnecting never sends a command to the boat on
   its own; the only thing re-sent after a reconnect is an E-stop the user already pressed and
   the boat has not confirmed yet. Nothing is ever armed or started except by a user action.
@@ -15,7 +18,8 @@ protocol; they carry it. Backend -> browser:
 
     status      snapshot on connect: link (+ since_ms), log file, sample label, last hello /
                 telemetry, E-stop, upload, sensor = [msg, …] (the latest sensor messages,
-                replayed by the page in order: state, calibration, samples, …)
+                replayed by the page in order: state, calibration, samples, …),
+                boat_runs (the boat's last "runs" list), download
     rx          a boat message:      pc_ms, line (unchanged), msg
     bad_rx      an unusable line:    pc_ms, line, problem
     tx          a line sent:         pc_ms, line, msg
@@ -28,6 +32,8 @@ protocol; they carry it. Backend -> browser:
     boat_route  after an upload ok:  pc_ms, route = {id, start, wp, end, fence} as stored
                 (the route this backend last put on the boat; "tel" says which id the
                 boat really holds)
+    download    run download:        pc_ms, run, state, got, total, why
+                state: sending | complete | incomplete | refused | failed
     note        a user note:         pc_ms, text
     label       sample label set:    pc_ms, text
     cmd_sent    to the sender only:  ref (the browser's own reference), id, t
@@ -41,7 +47,7 @@ Browser -> backend:
     note   text  (written to the log as NOTE)
     label  text  (sample label, written to the log; never sent to the boat)
 
-Route uploads come in over REST (server.py), because they return one final result.
+Route uploads and run downloads come in over REST (server.py): they return one final result.
 """
 
 import asyncio
@@ -53,7 +59,7 @@ from pathlib import Path
 from typing import Any
 
 import protocol as p
-from app import __version__
+from app import __version__, runs_store
 from app.session_log import SessionLog
 from boat_link import (
     BoatLink,
@@ -66,7 +72,9 @@ from boat_link import (
 )
 
 # Commands a browser may send directly. Route upload is done by the backend itself.
-BROWSER_COMMANDS = frozenset({p.HELLO, p.PING, p.ARM, p.START, p.DISARM, p.ESTOP}) | p.SENSOR_COMMANDS
+BROWSER_COMMANDS = frozenset({p.HELLO, p.PING, p.ARM, p.START, p.DISARM, p.ESTOP, p.RUNS}) | p.SENSOR_COMMANDS
+DOWNLOAD_IDLE = 5.0  # seconds without a chunk: the download stops (resume later)
+DOWNLOAD_REPORT_EVERY = 25  # chunks between progress envelopes
 RECENT_SAMPLES = 50  # final detection results kept for a page that (re)connects
 
 ESTOP_RESEND = 0.5  # seconds between E-stop sends until the boat confirms
@@ -96,6 +104,23 @@ class UploadBusy(CommandError):
     """Another route upload is still running."""
 
 
+class DownloadBusy(CommandError):
+    """Another run download is still running."""
+
+
+class _Download:
+    """A run download in progress: the chunks so far, the boat's run_end once it came."""
+
+    def __init__(self, run: str, n: int | None, chunks: dict[int, str]) -> None:
+        self.run = run
+        self.n = n
+        self.chunks = chunks
+        self.end: dict[str, Any] | None = None
+        self.lost = False  # the link dropped
+        self.got_new = False  # a chunk arrived in this attempt
+        self.wake = asyncio.Event()
+
+
 class Hub:
     def __init__(
         self,
@@ -106,6 +131,7 @@ class Hub:
         reconnect_delay: float = 2.0,
         ack_timeout: float = ACK_TIMEOUT,
         estop_resend: float = ESTOP_RESEND,
+        download_idle: float = DOWNLOAD_IDLE,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.link = link
@@ -114,6 +140,7 @@ class Hub:
         self.reconnect_delay = reconnect_delay
         self.ack_timeout = ack_timeout
         self.estop_resend = estop_resend
+        self.download_idle = download_idle
         self._clock = clock
 
         self._clients: set[asyncio.Queue[Envelope]] = set()
@@ -124,6 +151,10 @@ class Hub:
         self._last_tel_pc_ms: int | None = None
         self._overflow_warned = False
         self._link_since_ms: int | None = None
+        self._boat_runs: list[dict[str, Any]] | None = None
+        self._download_lock = asyncio.Lock()
+        self._dl: _Download | None = None
+        self._last_download: dict[str, Any] | None = None
         # The latest sensor messages, for a page that (re)connects (status "sensor").
         self._sensor_last: dict[str, dict[str, Any]] = {}  # by type: sensor, cal, reading, test
         self._calpts: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
@@ -223,6 +254,8 @@ class Hub:
             "upload": self._last_upload,
             "boat_route": self._boat_route,
             "sensor": self._sensor_replay(),
+            "boat_runs": self._boat_runs,
+            "download": self._last_download,
         }
 
     def _sensor_replay(self) -> list[dict[str, Any]]:
@@ -406,11 +439,99 @@ class Hub:
             result["why"] = why
         return result
 
+    # ---- run download ----
+
+    async def download_run(self, run_id: str, runs_dir: Path) -> dict[str, Any]:
+        """Download one run from the boat into runs_dir, resuming a partial one.
+
+        Returns the run's metadata plus "state" (complete / incomplete / refused / failed) and
+        "why". Raises RunFileError for a bad id and DownloadBusy while another one runs.
+        """
+        run_id = runs_store.safe_id(run_id)
+        if self._download_lock.locked():
+            raise DownloadBusy("another download is running")
+        async with self._download_lock:
+            n, chunks = runs_store.load_partial(runs_dir, run_id)
+            dl = self._dl = _Download(run_id, n, chunks)
+            start = 0
+            while start in chunks:
+                start += 1
+            self.log.info(f"run download {run_id}: from chunk {start}" + (f" of {n}" if n else ""))
+            self._set_download(dl, "sending")
+            try:
+                try:
+                    ack = await self._request(self._new_command(p.RUN_GET, run=run_id, **{"from": start}))
+                except CommandError as e:
+                    return self._finish_download(dl, runs_dir, "failed", str(e))
+                if not ack.get("ok"):
+                    return self._finish_download(dl, runs_dir, "refused", str(ack.get("why", "refused")))
+                while dl.end is None and not dl.lost:
+                    dl.wake.clear()
+                    try:
+                        await asyncio.wait_for(dl.wake.wait(), self.download_idle)
+                    except TimeoutError:
+                        break
+                return self._finish_download(dl, runs_dir, None, None)
+            finally:
+                self._dl = None
+
+    def _finish_download(self, dl: _Download, runs_dir: Path, state: str | None, why: str | None) -> dict[str, Any]:
+        boat = next((r for r in self._boat_runs or [] if r.get("id") == dl.run), None)
+        end = dl.end
+        n = end.get("n") if end else dl.n
+        reset = False
+        meta: dict[str, Any] | None = None
+        if state is None and end and isinstance(n, int) and all(i in dl.chunks for i in range(n)):
+            text = "".join(dl.chunks[i] for i in range(n))
+            if len(text.encode("utf-8")) == end.get("len") and p.crc32_hex(text) == end.get("crc"):
+                meta = runs_store.save_download(runs_dir, dl.run, text, n, end["crc"], boat)
+                state = "complete"
+            else:
+                dl.chunks = {}  # some piece is wrong and we cannot tell which: start again
+                state, why = "incomplete", "checksum did not match: download it again"
+                reset = True
+        elif state is None:
+            state = "incomplete"
+            why = "link lost" if dl.lost else ("no answer from the boat" if not dl.chunks else "chunks missing")
+        # Keep what arrived; nothing arrived leaves a stored copy (e.g. an SD import) alone.
+        if meta is None and (dl.got_new or reset):
+            meta = runs_store.save_partial(runs_dir, dl.run, n, end.get("len") if end else None,
+                                           end.get("crc") if end else None, dl.chunks, boat)
+        dl.n = n
+        self._set_download(dl, state, why)
+        self.log.info(f"run download {dl.run}: {state}" + (f" ({why})" if why else ""))
+        return {**(meta or {"id": dl.run}), "state": state, "why": why}
+
+    def _set_download(self, dl: _Download, state: str, why: str | None = None) -> None:
+        self._last_download = {"run": dl.run, "state": state, "got": len(dl.chunks), "total": dl.n, "why": why}
+        self._broadcast({"kind": "download", "pc_ms": self._pc_ms(), **self._last_download})
+
+    def _on_run_chunk(self, msg: dict[str, Any]) -> None:
+        dl = self._dl
+        if dl is None or msg.get("run") != dl.run:
+            return
+        if msg["t"] == p.RUN_END:
+            dl.end = msg
+        else:
+            i, n, d = msg.get("i"), msg.get("n"), msg.get("d")
+            if not (isinstance(i, int) and isinstance(n, int) and isinstance(d, str) and 0 <= i < n):
+                self.log.warn(f"unusable run chunk: {str(msg)[:120]}")
+                return
+            dl.n = n
+            dl.chunks[i] = d
+            dl.got_new = True
+            if len(dl.chunks) % DOWNLOAD_REPORT_EVERY == 0:
+                self._set_download(dl, "sending")
+        dl.wake.set()
+
     # ---- link events ----
 
     def _on_link_event(self, event: LinkEvent) -> None:
         now = self._pc_ms()
-        if isinstance(event, LinkMessage):
+        if isinstance(event, LinkMessage) and event.msg["t"] == p.RUN_CHUNK:
+            self.log.rx(event.line)  # logged like every line, but not sent to the browsers
+            self._on_run_chunk(event.msg)
+        elif isinstance(event, LinkMessage):
             self.log.rx(event.line)
             # Forward first, then react: browsers see the boat's message before anything the
             # backend concludes from it (e.g. "E-stop confirmed" after the ack itself).
@@ -435,6 +556,9 @@ class Hub:
                 if not future.done():
                     future.set_exception(CommandError(f"link lost: {event.reason}"))
             self._broadcast({"kind": "link", "pc_ms": now, "connected": False, "text": event.reason})
+            if self._dl is not None:
+                self._dl.lost = True
+                self._dl.wake.set()
             if self._estop["state"] in ESTOP_PENDING:
                 self._set_estop(ESTOP_UNREACHABLE)
         elif isinstance(event, LinkError):
@@ -449,6 +573,10 @@ class Hub:
             self._last_hello = msg
         elif t in p.SENSOR_MESSAGES:
             self._keep_sensor(msg)
+        elif t == p.RUNS and isinstance(msg.get("runs"), list):
+            self._boat_runs = [r for r in msg["runs"] if isinstance(r, dict)]
+        elif t == p.RUN_END:
+            self._on_run_chunk(msg)
         elif t == p.TEL:
             self._last_tel = msg
             self._last_tel_pc_ms = self._pc_ms()

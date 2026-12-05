@@ -17,7 +17,9 @@ export const CMD_S_ABORT = "s_abort";
 export const CMD_S_SET = "s_set"; // args: gain, duty_blue, duty_amber
 export const CMD_S_GET = "s_get";
 export type SensorCommand = typeof CMD_S_LED | typeof CMD_S_READ | typeof CMD_S_TEST | typeof CMD_S_CAL | typeof CMD_S_ABORT | typeof CMD_S_SET | typeof CMD_S_GET;
-export type Command = typeof CMD_ARM | typeof CMD_START | typeof CMD_DISARM | typeof CMD_ESTOP | "ping" | "hello" | SensorCommand;
+// Runs (PROTOCOL.md section 6): the boat answers with its "runs" list. Downloads go over REST.
+export const CMD_RUNS = "runs";
+export type Command = typeof CMD_ARM | typeof CMD_START | typeof CMD_DISARM | typeof CMD_ESTOP | "ping" | "hello" | SensorCommand | typeof CMD_RUNS;
 
 // ---- boat -> app ----
 export const MSG_HELLO = "hello";
@@ -30,6 +32,7 @@ export const MSG_TEST = "test";
 export const MSG_DETECT = "detect";
 export const MSG_CALPT = "calpt";
 export const MSG_CAL = "cal";
+export const MSG_RUNS = "runs";
 
 export const ARM_ARMED = "armed";
 export const ARM_DISARMED = "disarmed";
@@ -212,11 +215,32 @@ const WHY_TEXT: Record<string, string> = {
   checksum: "route checksum did not match",
   busy: "the sensor is busy",
   no_sensor: "the sensor is not working",
+  no_run: "the boat has no such run",
 };
 
 export function whyText(why: string | undefined | null): string {
   if (!why) return "refused";
   return WHY_TEXT[why] ?? why;
+}
+
+/** One run on the boat's SD card, from its "runs" list. */
+export interface BoatRunInfo {
+  id: string;
+  ms: number; // start
+  end_ms: number | null;
+  lines: number;
+  len: number; // bytes
+  crc: string;
+  done: boolean; // false while it is still being recorded
+}
+
+/** The runs in a "runs" message; bad entries are left out. */
+export function runsList(msg: BoatMessage): BoatRunInfo[] | null {
+  if (msg.t !== MSG_RUNS || !Array.isArray(msg.runs)) return null;
+  return msg.runs.filter((r): r is BoatRunInfo => {
+    const o = r as Partial<BoatRunInfo> | null;
+    return !!o && typeof o === "object" && typeof o.id === "string" && typeof o.ms === "number";
+  });
 }
 
 export function isTelemetry(msg: BoatMessage): msg is Telemetry {

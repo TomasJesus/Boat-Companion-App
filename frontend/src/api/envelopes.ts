@@ -1,7 +1,7 @@
 // Browser <-> backend messages ("envelopes"); they carry the boat protocol.
 // The full list is at the top of backend/app/hub.py.
 
-import type { BoatMessage, Hello, LatLon, Telemetry } from "./protocol";
+import type { BoatMessage, BoatRunInfo, Hello, LatLon, Telemetry } from "./protocol";
 
 export type EstopState = "idle" | "sending" | "unreachable" | "confirmed";
 
@@ -17,6 +17,15 @@ export interface UploadInfo {
   state: "sending" | "ok" | "refused" | "failed";
   done: number;
   total: number;
+  why: string | null;
+}
+
+/** A run download from the boat (progress; the REST call returns the result). */
+export interface DownloadInfo {
+  run: string;
+  state: "sending" | "complete" | "incomplete" | "refused" | "failed";
+  got: number; // chunks received
+  total: number | null;
   why: string | null;
 }
 
@@ -42,6 +51,8 @@ export interface Status {
   upload: UploadInfo | null;
   boat_route: BoatRoute | null;
   sensor?: BoatMessage[]; // the latest sensor messages, to replay in order
+  boat_runs?: BoatRunInfo[] | null; // the boat's last "runs" list
+  download?: DownloadInfo | null;
 }
 
 export type Envelope =
@@ -54,6 +65,7 @@ export type Envelope =
   | ({ kind: "estop"; pc_ms: number } & EstopInfo)
   | ({ kind: "upload"; pc_ms: number } & UploadInfo)
   | { kind: "boat_route"; pc_ms: number; route: BoatRoute }
+  | ({ kind: "download"; pc_ms: number } & DownloadInfo)
   | { kind: "note"; pc_ms: number; text: string }
   | { kind: "label"; pc_ms: number; text: string }
   | { kind: "cmd_sent"; ref: string | null; id: number; t: string }

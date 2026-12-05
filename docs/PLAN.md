@@ -46,9 +46,16 @@ backend/
     routes_store.py    saved routes: GeoJSON files in the routes folder (M4)
     geocode.py         place search for the map: forwards to OSM Nominatim (1 request / s,
                        identifying User-Agent, cached; needs internet)
+    run_data.py        reads a run file (JSON Lines): route, track, samples, events, close
+                       record, stats for display; a damaged line is counted and skipped (M7)
+    runs_store.py      stored runs: runs\<id>\ with run.jsonl, meta.json, partial.json
+                       (an unfinished download), SD import, list, load (M7)
+    run_export.py      exports of a run: GeoJSON, GPX, telemetry CSV, samples CSV (M7)
     server.py          FastAPI app: /api/status, /ws, route upload, saved routes
                        (GET /api/routes, GET / PUT /api/routes/{name}), GET /api/geocode,
-                       the built frontend; later the runs REST
+                       runs (GET /api/runs, GET /api/runs/{id}, POST /api/runs/{id}/download,
+                       POST /api/runs/import?name=, GET /api/runs/{id}/export/{kind},
+                       POST /api/runs/{id}/open), the built frontend
   boat_link/
     base.py            BoatLink: connect / disconnect / send + events (message, connected,
                        disconnected, error); shared line decoding
@@ -57,6 +64,7 @@ backend/
     boat.py            SimBoat: the simulated boat (states, rules, route, driving, geofence)
     sensor.py          SimSensor: the bacteria sensor with canned data in the bench
                        protocol's shapes (tests, confirmation sweep, calibration grid)
+    runs.py            SimRun: the simulated SD card's run files (M7)
     geo.py             flat-earth geometry for the simulator (distance, bearing, inside)
   tests/
 ```
@@ -97,6 +105,9 @@ unconfirmed sends it again at once. A confirmed E-stop shows "E-STOP CONFIRMED" 
   random canned sample (clean / algae / bloom / borderline); on a mission the boat samples
   every 30 s and the answer comes from canned bloom patches (~100 m) at its position. Its
   refusal rules (on a mission, busy, test / calibration while armed) are a guess at the boat's.
+- Runs (M7): every mission is recorded on the simulated SD card (the newest 20 are kept), also
+  out of range; a run download sends about 100 chunks per second and stops when the link
+  drops. `GET /api/sim/sd/{id}` saves a run's SD card file, to try the SD import.
 
 ### 2.4 Frontend modules (M3, M4)
 
@@ -106,7 +117,8 @@ frontend/src/
   styles.css           the look (PLAN.md 4.9): tokens, bevels, panels, buttons, E-STOP
   api/                 protocol.ts (protocol names, TEMPORARY), envelopes.ts (browser <->
                        backend messages), connection.ts (the only module that talks to the
-                       backend: WebSocket with auto-reconnect, commands + answers, REST)
+                       backend: WebSocket with auto-reconnect, commands + answers, REST),
+                       runs.ts (stored run types)
   state/               store.ts (app state from envelopes, pure reducer), stale.ts (3 s),
                        rules.ts (when Upload / Arm / Start / Disarm / sensor commands are
                        possible, view switch, E-STOP label, mission outcome): pure functions
@@ -116,9 +128,13 @@ frontend/src/
                        area), coords.ts (typed coordinates), files.ts (GeoJSON / GPX)
   ui/                  dom.ts (tiny element builder, no framework), help.ts ("?" tips),
                        tile.ts (instrument tile), says.ts (the boat's answer as a badge),
+                       panes.ts (resizable side columns of Telemetry / Sensor / Runs),
                        menu.ts (right-click menu), splitter.ts (resizable panes),
                        topbar.ts (tabs, boat chips, E-STOP), statusbar.ts, format.ts
-  pages/               page.ts (interface), placeholder.ts (Runs for now),
+  pages/               page.ts (interface), placeholder.ts (unused for now),
+                       runs/ (stored runs, the boat's list with download / resume, SD
+                       import, run map with sample dots, heat map (heatmap.ts),
+                       completeness, exports),
                        telemetry/ (boat state tiles, out-of-range banner, link, notes and
                        sample label, session log view with filters),
                        sensor/ (commands, channel chart, current test's runs, recent
@@ -299,9 +315,23 @@ object per line, with the same type field `t` and the same message shapes as the
   card, and it should download over BLE in well under a few minutes (to be measured).
 - CSV stays the **export** format (CLAUDE.md), made by the app from the JSON Lines file.
 
-### 4.6 Bacteria map overlay
+### 4.6 Bacteria map overlay (M12, done as a demonstration)
 
-Stretch goal, after the core pages work. Developed against simulated runs until real data exists.
+Built on the Runs map, developed against simulated runs (there is no real data yet). It shows
+what such a map could look like; it is not a validated product.
+
+- **Dots:** every sample is a circle at the position the boat sent, coloured by the boat's
+  answer: cyanobacteria red, other algae green, clear blue, uncertain yellow. The "boat says"
+  badges on the other pages use the same coloured dot next to the word.
+- **Heat map** (a toggle on the map, off by default, remembered): the boat's cyano signal
+  `chl_amber / chl_amber_min` (its own threshold = 1) spread between the samples by
+  inverse-distance weighting (power 2), fully drawn within 30 m of a sample, faded out to
+  80 m, cut to the run's geofence. Diverging colours: blue (no signal) → light grey (the
+  boat's threshold) → red (2× and more). Labelled on the map "visualisation, not measured";
+  the "?" says how it is made. Samples without these two values are left out.
+- Limits: few samples give a rough picture; IDW knows nothing about currents, depth or time
+  (a run's samples are minutes apart); the scale assumes the boat sends `chl_amber` and
+  `chl_amber_min` as the bench protocol does. Revisit with real runs.
 
 ### 4.7 Wired test link (D1 mini)
 
@@ -339,9 +369,30 @@ ESP32 (M11).
 - **Arm** = one click, no dialog. **Start** = only after arming, one confirmation dialog.
   **Disarm** = one click, stops the boat at once. No other pop-ups: refusals and errors are
   shown inline.
+- **Resizable:** the side columns of every page (Mission, Telemetry, Sensor, Runs) are dragged
+  wider or narrower by the bar beside them (double-click resets); sizes are kept in the browser.
 - **Little text:** screens show labels and values; explanations sit behind small "?" buttons
   that show a short tooltip on hover or click. Tooltips and the right-click menu float above
   everything (map controls included).
+
+### 4.10 Runs page (M7)
+
+- **Complete** means checked by the app, never judged: a download is complete only when every
+  chunk arrived and length and CRC-32 match the boat's `run_end`; an SD file when it ends with
+  its `run_close` record and the line count in it matches. Anything else is INCOMPLETE and
+  says why.
+- A broken download keeps its chunks (`partial.json`) and resumes from the first missing one,
+  also after a restart. A checksum mismatch throws the chunks away (we cannot tell which one is
+  wrong). An incomplete run can still be reviewed: what arrived without a gap.
+- The page asks the boat for its runs when it is opened and on "Check"; never by itself on a
+  reconnect. One download at a time; the boat refuses the run it is still recording.
+- The same run imported again from the SD card is recognised (same id and CRC) and not stored
+  twice. A download started after an SD import of the same run replaces it once a chunk
+  arrives (the newest action wins); a download that gets nothing leaves it alone.
+- Review: the boat's route, geofence and track; each sample at the position the boat sent,
+  shape + colour = the boat's answer (as the badges elsewhere), with a tooltip of its values.
+  Exports are also written into the run's folder; "Open folder" shows it.
+- The bacteria overlay (dots + heat map) is described in 4.6.
 
 ## 5. Route file (GeoJSON, draft)
 
@@ -370,12 +421,12 @@ export writes start, waypoints and end as a route.
 | M4 | Mission page: map, checklist (start / end, route, geofence proposal + editing), checks, save / load / export, upload, Plan / Live views (switch on ARMED), Arm (one click), Start confirmation, Disarm, live track | no (done) |
 | M5 | Telemetry page: boat state tiles with age, out-of-range banner, link details, session log with filters, notes and sample label | no (done) |
 | M6 | Sensor page + canned sensor data in the simulator: LED test, single reading, test run with the boat's confirmation runs, calibration with progress and grid, gain / LED power, refusals inline; latest sample in Live and Telemetry | no (done) |
-| M7 | Runs page: download (sim), completeness check, review on map, SD import, export GeoJSON / GPX / CSV | no |
+| M7 | Runs page: download (sim), completeness check, review on map, SD import, export GeoJSON / GPX / CSV | no (done) |
 | M8 | Desktop executable | no |
 | M9 | Real protocol v1 agreed in `PROTOCOL.md`; temporary protocol removed; simulator updated | no |
 | M10 | Wired link: `boat_link/serial` + D1 mini stand-in firmware | D1 mini |
 | M11 | BLE: link library on the ESP32-S3 dev board, `boat_link/ble` | ESP32-S3 |
-| M12 | Stretch: bacteria map overlay | no |
+| M12 | Stretch: bacteria map overlay | no (done, demonstration) |
 
 The executable (M8) can move earlier if a demo needs it.
 

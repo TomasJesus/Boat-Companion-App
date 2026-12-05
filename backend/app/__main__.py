@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
 
     hub = Hub(link, log, data_root=paths.root)
     app = create_app(hub, allowed_origins=local_origins(args.port), frontend_dir=FRONTEND_DIST,
-                     routes_dir=paths.routes)
+                     routes_dir=paths.routes, runs_dir=paths.runs)
 
     print(f"Boat companion app {__version__}  (SIMULATED boat, protocol {protocol.PROTO})")
     print(f"  open    http://{HOST}:{args.port}")
