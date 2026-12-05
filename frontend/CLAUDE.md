@@ -14,11 +14,13 @@
   `envelopes.ts` (browser <-> backend messages), `connection.ts` (the ONLY module that talks
   to the backend: WebSocket + REST).
 - `src/state/`: `store.ts` (pure reducer), `stale.ts`, `rules.ts` (button and view rules).
-- `src/route/`: plan model, geometry, checks, geofence proposal, GeoJSON / GPX.
-- `src/ui/`: `dom.ts` (`h()` element builder, no framework), `help.ts` ("?" tips), top bar
-  with E-STOP, status bar, number formatting.
-- `src/pages/`: `mission/` (map, Plan / Live panels, waypoint table, Start dialog) and
-  placeholders for Telemetry (M5), Sensor (M6), Runs (M7).
+- `src/route/`: plan model, geometry, checks, auto geofence, cover area, coordinate parsing,
+  GeoJSON / GPX.
+- `src/ui/`: `dom.ts` (`h()` element builder, no framework), `help.ts` ("?" tips, float on
+  `<body>`), `menu.ts` (right-click menu), `splitter.ts`, top bar with E-STOP, status bar,
+  number formatting.
+- `src/pages/`: `mission/` (map, place search, Plan / Live panels, waypoint table, Start
+  dialog) and placeholders for Telemetry (M5), Sensor (M6), Runs (M7).
 - Tests sit next to the code (`*.test.ts`); shared test data in `src/test/fixtures.ts`.
 
 ## Rules
@@ -35,5 +37,7 @@
 - No pop-ups except the Start confirmation; refusals and errors are inline. Little text on
   screen; explanations go behind a `help()` "?".
 - The app displays, the boat decides: no computing, filtering or judging of sensor data.
+- Map clicks add points only while a tool is on; Esc turns it off.
+- Place search only on Enter (Nominatim policy: no search-as-you-type).
 - TypeScript, strict. Unit tests with Vitest; DOM tests use the jsdom environment
   (`// @vitest-environment jsdom` at the top of the file).

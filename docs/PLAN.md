@@ -42,9 +42,11 @@ backend/
     hub.py             joins the boat link and the browser(s): logs every line, forwards
                        boat messages to the WebSocket, sends commands, reconnects the link
     routes_store.py    saved routes: GeoJSON files in the routes folder (M4)
+    geocode.py         place search for the map: forwards to OSM Nominatim (1 request / s,
+                       identifying User-Agent, cached; needs internet)
     server.py          FastAPI app: /api/status, /ws, route upload, saved routes
-                       (GET /api/routes, GET / PUT /api/routes/{name}), the built frontend;
-                       later the runs REST
+                       (GET /api/routes, GET / PUT /api/routes/{name}), GET /api/geocode,
+                       the built frontend; later the runs REST
   boat_link/
     base.py            BoatLink: connect / disconnect / send + events (message, connected,
                        disconnected, error); shared line decoding
@@ -78,6 +80,9 @@ is armed again. E-stop is never refused by the backend, not even with the link d
 ### 2.3 Simulator controls (for testing)
 
 - `--sim-fast N`: simulated time runs N× faster (a 300 m route takes 10 s at `--sim-fast 20`).
+  Also changed live: `POST /api/sim/speed {"time_factor": N}` (1–100), the "Simulator speed"
+  buttons in the Live view (×1 … ×50). Telemetry `spd` is then the speed in real time
+  (cruise 1.5 m/s × N), so it matches what the map shows.
 - `--sim-dropouts`: the boat goes out of range by itself now and then (45–120 s in range,
   5–15 s out).
 - `POST /api/sim/range {"in_range": false}`: take the boat out of range (and back) by hand.
@@ -96,13 +101,16 @@ frontend/src/
   state/               store.ts (app state from envelopes, pure reducer), stale.ts (3 s),
                        rules.ts (when Upload / Arm / Start / Disarm are possible, view switch,
                        E-STOP label): pure functions with tests
-  route/               the route editor's logic: model.ts (plan + edits), geo.ts, checks.ts,
-                       fence.ts (geofence proposal), files.ts (GeoJSON / GPX)
+  route/               the route editor's logic: model.ts (plan, edits, point references),
+                       geo.ts, checks.ts, fence.ts (auto geofence), coverage.ts (cover an
+                       area), coords.ts (typed coordinates), files.ts (GeoJSON / GPX)
   ui/                  dom.ts (tiny element builder, no framework), help.ts ("?" tips),
+                       menu.ts (right-click menu), splitter.ts (resizable panes),
                        topbar.ts (tabs, boat chips, E-STOP), statusbar.ts, format.ts
   pages/               page.ts (interface), placeholder.ts (Telemetry / Sensor / Runs for now),
-                       mission/ (index, editor = plan + undo + browser copy, mapview (Leaflet),
-                       planpanel, wptable, livepanel, startdialog)
+                       mission/ (index (layout, keys), editor (plan, undo / redo, tool,
+                       selection, browser copy), mapview (Leaflet), search, planpanel,
+                       wptable, livepanel, startdialog)
 ```
 
 No UI framework: the views are small classes that build their elements once and update them
@@ -203,12 +211,26 @@ The Mission page shows a checklist. The order is a recommendation; the user can 
 steps at any time:
 
 1. **Start and end point**: click to place, drag to move.
-2. **Route**: add, drag, insert and delete waypoints.
-3. **Geofence**: "Propose" makes one automatically from the route with a margin (default
-   20 m, adjustable); the user then edits it: drag corners, add corners (drag the midpoint
-   handle of an edge), delete corners. The proposal is the convex hull of start, waypoints and
-   end, pushed outwards by the margin. That is simple and always valid; it may include land,
-   which the user cuts away by editing.
+2. **Route**: add, drag, insert and delete waypoints. Or **cover an area**: draw a polygon,
+   choose the line spacing (default 10 m), Generate: the waypoints become back-and-forth
+   lines over the area (direction with the fewest lines, starting at the corner nearest
+   Start). Options: **criss-cross** (drive the area again at +90°, then +45°, +135°) and
+   **passes** (repeat the whole pattern, each starting where the last ended). It replaces the
+   waypoints (undoable). Lines run edge to edge, so on a concave area
+   a line can leave it; the app says so. The area is saved in the route file, never uploaded.
+3. **Geofence**: "Auto-generate" makes one from the route with a margin (default 20 m,
+   adjustable); the user then edits it: drag corners, insert corners (diamond on an edge),
+   delete corners. It is the convex hull of start, waypoints and end, pushed outwards by the
+   margin: simple and always valid; it may include land, which the user cuts away by editing.
+
+Map editing (M4 refinements): a map click only adds a point while a **tool** is on (toolstrip
+or keys S / E / R / A / G; Esc turns it off), so panning never adds points. Click a marker to
+select it (also from the table), Delete removes it; right-click opens a small menu (edit
+position, copy coordinates, insert after, delete). Ctrl+Z / Ctrl+Y undo and redo. Map, table
+and side panel are resizable (sizes kept in the browser). The map has a place search (names
+via Nominatim, needs internet; coordinates are read locally) and a BOAT button that centres
+on the boat. The boat's track is drawn in the Live view only; going back to Plan clears it
+(unless the boat is still on a mission).
 
 Each step shows a tick when its checks pass. **Export (GeoJSON / GPX) and upload stay disabled
 until every check passes**; the failed checks are listed in plain words. Saving an unfinished
@@ -290,7 +312,8 @@ ESP32 (M11).
   **Disarm** = one click, stops the boat at once. No other pop-ups: refusals and errors are
   shown inline.
 - **Little text:** screens show labels and values; explanations sit behind small "?" buttons
-  that show a short tooltip on hover or click.
+  that show a short tooltip on hover or click. Tooltips and the right-click menu float above
+  everything (map controls included).
 
 ## 5. Route file (GeoJSON, draft)
 
@@ -302,6 +325,7 @@ One `FeatureCollection` per route, with a `role` property on each feature:
 | `waypoints` | `LineString` | ordered; the coordinates are the waypoints |
 | `end` | `Point` | where the boat finishes and disarms |
 | `geofence` | `Polygon` | the boat must stay inside |
+| `area` | `Polygon` | optional: the area for "cover area" (planning aid, not uploaded) |
 
 Plus route-level properties: name, created time, geofence margin, `draft: true` while checks
 fail. GeoJSON uses `[lon, lat]` order; the app uses `lat` / `lon` names everywhere else. GPX

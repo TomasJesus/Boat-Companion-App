@@ -147,10 +147,20 @@ export interface RouteFileInfo {
   unreadable?: boolean;
 }
 
+/** A place found by the search (backend -> Nominatim). bbox: [south, north, west, east]. */
+export interface Place {
+  name: string;
+  lat: number;
+  lon: number;
+  bbox: [number, number, number, number] | null;
+}
+
 export const api = {
   listRoutes: () => call<{ routes: RouteFileInfo[] }>("GET", "/api/routes").then((r) => r.routes),
   loadRoute: (file: string) => call<unknown>("GET", "/api/routes/" + encodeURIComponent(file)),
   saveRoute: (name: string, geojson: unknown) => call<{ file: string }>("PUT", "/api/routes/" + encodeURIComponent(name), geojson),
   uploadRoute: (route: Omit<BoatRoute, "id">) => call<{ ok: boolean; route: string; why?: string }>("POST", "/api/route/upload", route),
+  geocode: (q: string) => call<{ results: Place[] }>("GET", "/api/geocode?q=" + encodeURIComponent(q)).then((r) => r.results),
+  simSpeed: (timeFactor: number) => call<{ time_factor: number }>("POST", "/api/sim/speed", { time_factor: timeFactor }),
   simRange: (inRange: boolean) => call<{ in_range: boolean }>("POST", "/api/sim/range", { in_range: inRange }),
 };

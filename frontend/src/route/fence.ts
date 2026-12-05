@@ -1,10 +1,6 @@
-// The proposed geofence (docs/PLAN.md 4.3): the convex hull of start, waypoints and end,
-// pushed outwards by the margin. The user then edits it (it may include land).
-//
-// How: every route point is replaced by a small regular polygon of radius margin / cos(π/k)
-// (so it fully contains a circle of radius `margin`), and the convex hull of all those corners
-// is the proposal. Simple, always a valid (convex, non-crossing) polygon, every route point at
-// least `margin` metres inside it.
+// Auto-generated geofence (PLAN.md 4.3): every route point becomes a small polygon that
+// contains a circle of radius `margin`; the fence is the convex hull of all their corners.
+// Always valid (convex), every route point at least `margin` inside. The user edits it after.
 
 import { MAX_FENCE_CORNERS, type LatLon } from "../api/protocol";
 import { centroid, convexHull, fromXY, toXY, type XY } from "./geo";

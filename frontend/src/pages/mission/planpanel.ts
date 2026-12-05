@@ -1,10 +1,10 @@
-// The Plan view's side panel: route name, the three-step checklist (start / end, route,
-// geofence), the checks, file actions and the boat actions (upload, arm).
-// Refusals and errors are shown inline next to the button; no pop-ups (PLAN.md 4.9).
+// The Plan view's side panel: name, the three steps, checks, file and boat actions.
+// Errors and refusals are shown inline; no pop-ups.
 
 import { api, type Connection, type RouteFileInfo } from "../../api/connection";
-import { CMD_ARM, whyText } from "../../api/protocol";
+import { CMD_ARM, MAX_WAYPOINTS, whyText } from "../../api/protocol";
 import { allPass, runChecks, stepPasses, type Check, type Step } from "../../route/checks";
+import { coverArea, MAX_PASSES, type CoverOptions } from "../../route/coverage";
 import { proposeFence } from "../../route/fence";
 import { download, fromGeoJSON, toGeoJSON, toGPX } from "../../route/files";
 import { emptyPlan, matchesBoatRoute, routeLength, sequence, toUpload } from "../../route/model";
@@ -13,10 +13,11 @@ import type { AppState } from "../../state/store";
 import { h, setClass, setEnabled, setText } from "../../ui/dom";
 import { fmtDistance } from "../../ui/format";
 import { help } from "../../ui/help";
-import type { Editor, Tool } from "./editor";
+import { TOOL_STEP, type Editor, type Tool } from "./editor";
 
 const STEP_TITLES: Record<Step, string> = { ends: "START / END", route: "ROUTE", fence: "GEOFENCE" };
 const STEPS: Step[] = ["ends", "route", "fence"];
+const DEFAULT_SPACING = 10; // m between cover-area lines
 
 function message(el: HTMLElement, text: string, kind: "" | "good" | "bad" = ""): void {
   setText(el, text);
@@ -36,7 +37,13 @@ export class PlanPanel {
   private nameInput: HTMLInputElement;
   private unsavedMark: HTMLElement;
   private steps = h("div", { class: "steps" });
+  private openStep: Step = "ends";
   private marginInput: HTMLInputElement;
+  private spacingInput: HTMLInputElement;
+  private passesInput: HTMLInputElement;
+  private crossSelect: HTMLSelectElement;
+  private coverInfo = h("div", { class: "note" });
+  private generateBtn: HTMLButtonElement | null = null;
   private checksGroup: HTMLFieldSetElement;
   private checksList = h("ul", { class: "checks" });
   private checksMore = h("button", { type: "button", class: "link-btn" });
@@ -74,6 +81,14 @@ export class PlanPanel {
       else this.marginInput.value = String(editor.plan.margin);
     });
 
+    this.spacingInput = h("input", { class: "input mono", type: "number", min: 2, max: 200, step: 1, value: DEFAULT_SPACING, style: "width: 64px", "aria-label": "Line spacing in metres" });
+    this.spacingInput.addEventListener("input", () => this.renderCoverInfo());
+    this.passesInput = h("input", { class: "input mono", type: "number", min: 1, max: MAX_PASSES, step: 1, value: 1, style: "width: 48px", "aria-label": "Passes" });
+    this.passesInput.addEventListener("input", () => this.renderCoverInfo());
+    this.crossSelect = h("select", { class: "input", style: "width: auto", "aria-label": "Criss-cross" },
+      ...["none", "+ 90°", "+ 90°, 45°", "+ 90°, 45°, 135°"].map((label, i) => h("option", { value: i + 1 }, label)));
+    this.crossSelect.addEventListener("change", () => this.renderCoverInfo());
+
     this.checksMore.addEventListener("click", () => {
       this.showAllChecks = !this.showAllChecks;
       this.renderChecks();
@@ -90,7 +105,7 @@ export class PlanPanel {
     this.exportBox = h("div", { class: "row", hidden: true },
       h("button", { class: "btn small", type: "button", onclick: () => this.export("geojson") }, "GeoJSON"),
       h("button", { class: "btn small", type: "button", onclick: () => this.export("gpx") }, "GPX"),
-      help("GeoJSON keeps everything (route and geofence). GPX has the route only.", "up"));
+      help("GeoJSON keeps everything (route, geofence, area). GPX has the route only."));
 
     // ---- boat ----
     this.uploadBtn = h("button", { class: "btn purple", type: "button", onclick: () => void this.upload() }, "UPLOAD ROUTE");
@@ -141,6 +156,7 @@ export class PlanPanel {
 
   private renderSteps(): void {
     const plan = this.editor.plan;
+    if (this.editor.tool) this.openStep = TOOL_STEP[this.editor.tool];
     const info: Record<Step, string> = {
       ends: `${plan.start ? "S" : "–"} ${plan.end ? "E" : "–"}`,
       route: `${plan.wp.length} WP · ${fmtDistance(routeLength(sequence(plan)))}`,
@@ -149,34 +165,107 @@ export class PlanPanel {
     const children: HTMLElement[] = [];
     STEPS.forEach((step, i) => {
       const ok = stepPasses(this.checks, step);
-      const active = this.editor.tool === step;
-      children.push(h("button", { type: "button", class: `step${active ? " active" : ""}`, onclick: () => this.editor.setTool(step as Tool) },
+      const open = this.openStep === step;
+      children.push(h("button", { type: "button", class: `step${open ? " active" : ""}`, onclick: () => this.openStepTool(step) },
         h("span", { class: `tick${ok ? "" : " todo"}` }, ok ? "✓" : String(i + 1)),
         h("span", { class: "label", style: "font-size: 13px; color: inherit" }, STEP_TITLES[step]),
         h("span", { class: "info" }, info[step])));
-      if (active) children.push(this.stepDetail(step));
+      if (open) children.push(this.stepDetail(step));
     });
     this.steps.replaceChildren(...children);
+  }
+
+  /** A step header click: open the step and switch its tool on. */
+  private openStepTool(step: Step): void {
+    const plan = this.editor.plan;
+    this.openStep = step;
+    const tool: Tool = step === "ends" ? (!plan.start || plan.end ? "start" : "end") : step === "route" ? "route" : "fence";
+    this.editor.setTool(tool);
+  }
+
+  /** A button that switches a map tool on / off. */
+  private toolButton(tool: Tool, label: string): HTMLButtonElement {
+    const e = this.editor;
+    return h("button", { type: "button", class: `btn small${e.tool === tool ? " pressed" : ""}`, onclick: () => e.setTool(e.tool === tool ? null : tool) }, label);
   }
 
   private stepDetail(step: Step): HTMLElement {
     const e = this.editor;
     if (step === "ends") {
-      const target = (which: "start" | "end", label: string) =>
-        h("button", { type: "button", class: `btn small${e.endTarget === which ? " pressed" : ""}`, onclick: () => e.setEndTarget(which) }, label);
-      return h("div", { class: "step-detail" }, h("span", { class: "note" }, "Click map:"), target("start", "Start"), target("end", "End"),
+      return h("div", { class: "step-detail" }, h("span", { class: "note" }, "Place:"), this.toolButton("start", "Start"), this.toolButton("end", "End"),
         h("span", { class: "spacer" }),
-        help("Choose Start or End, then click the map. Drag a marker to move it; right-click deletes it. The boat drives Start → waypoints → End and disarms itself at the end.", "right"));
+        help("Pick Start or End, then click the map. Drag a marker to move it. The boat drives Start → waypoints → End and disarms itself at the end."));
     }
     if (step === "route") {
-      return h("div", { class: "step-detail" }, h("span", { class: "note" }, "Click map to add waypoints"), h("span", { class: "spacer" }),
-        help("Click the map to add a waypoint at the end. Drag to move, right-click to delete, click a small diamond on a line to insert one. The table below the map edits the numbers.", "right"));
+      const generate = h("button", { class: "btn small", type: "button", onclick: () => this.cover() }, "Generate route");
+      const clear = h("button", { class: "btn small", type: "button", onclick: () => e.change({ ...e.plan, area: [] }) }, "Clear");
+      setEnabled(clear, e.plan.area.length > 0);
+      this.generateBtn = generate;
+      this.renderCoverInfo();
+      return h("div", { class: "step-detail column" },
+        h("div", { class: "row" }, this.toolButton("route", "Add waypoints"), h("span", { class: "spacer" }),
+          help("Click the map to add waypoints at the end. Click a small diamond on a line to insert one. Select a point (click) and press Delete, or right-click it for more.")),
+        h("div", { class: "sub" },
+          h("div", { class: "row" }, h("span", { class: "label" }, "COVER AREA"), h("span", { class: "spacer" }),
+            help("Draw the area (click its corners), then Generate: back-and-forth lines over the area, from the corner nearest Start. Criss-cross drives the area again at 90° (then 45°, 135°). Passes repeats it all. Replaces the waypoints (Undo brings them back).")),
+          h("div", { class: "row" }, this.toolButton("area", "Draw area"), clear,
+            h("span", { class: "note" }, "Spacing"), this.spacingInput, h("span", { class: "note" }, "m")),
+          h("div", { class: "row" }, h("span", { class: "note" }, "Criss-cross"), this.crossSelect,
+            h("span", { class: "note" }, "Passes"), this.passesInput),
+          h("div", { class: "row" }, generate, this.coverInfo)));
     }
-    const propose = h("button", { class: "btn small", type: "button", onclick: () => this.proposeFence() }, e.plan.fence.length ? "Propose again" : "Propose");
-    setEnabled(propose, sequence(e.plan).length >= 1, "place the route first");
-    return h("div", { class: "step-detail" }, h("span", { class: "note" }, "Margin"), this.marginInput, h("span", { class: "note" }, "m"), propose,
-      h("span", { class: "spacer" }),
-      help("Propose draws a geofence around the route with this margin. Then move corners (drag), insert (diamonds) or delete (right-click) to keep it on the water. The boat disarms itself if it leaves the geofence.", "right"));
+    const auto = h("button", { class: "btn small", type: "button", onclick: () => this.proposeFence() }, e.plan.fence.length ? "Regenerate" : "Auto-generate");
+    setEnabled(auto, sequence(e.plan).length >= 1, "place the route first");
+    return h("div", { class: "step-detail column" },
+      h("div", { class: "row" }, this.toolButton("fence", "Add corners"), h("span", { class: "spacer" }),
+        help("Auto-generate draws a geofence around the route with this margin. Then drag corners to keep it on the water, click a diamond to insert one, select one and press Delete to remove it. The boat disarms itself if it leaves the geofence.")),
+      h("div", { class: "row" }, h("span", { class: "note" }, "Margin"), this.marginInput, h("span", { class: "note" }, "m"), auto));
+  }
+
+  /** The cover settings, or null with the reason when one is invalid. */
+  private coverOptions(): CoverOptions | string {
+    const plan = this.editor.plan;
+    const spacing = this.spacing();
+    const passes = Number(this.passesInput.value);
+    const passesOk = Number.isInteger(passes) && passes >= 1 && passes <= MAX_PASSES;
+    this.spacingInput.classList.toggle("invalid", spacing === null);
+    this.passesInput.classList.toggle("invalid", !passesOk);
+    if (plan.area.length < 3) return "Draw the area first (3+ corners)";
+    if (spacing === null) return "Spacing: 2–200 m";
+    if (!passesOk) return `Passes: 1–${MAX_PASSES}`;
+    return { spacing, passes, crossings: Number(this.crossSelect.value), from: plan.start, to: plan.end };
+  }
+
+  private spacing(): number | null {
+    const v = Number(this.spacingInput.value);
+    return Number.isFinite(v) && v >= 2 && v <= 200 ? v : null;
+  }
+
+  /** What Generate would make, updated while typing. */
+  private renderCoverInfo(): void {
+    const o = this.coverOptions();
+    let text: string;
+    let ok = false;
+    if (typeof o === "string") text = o;
+    else {
+      const c = coverArea(this.editor.plan.area, o);
+      ok = c.points.length > 0 && c.points.length <= MAX_WAYPOINTS;
+      text = `${c.lines} lines · ${c.points.length} WP · ${fmtDistance(routeLength(c.points))}`;
+      if (c.points.length > MAX_WAYPOINTS) text += ` (max ${MAX_WAYPOINTS}: wider spacing, fewer passes)`;
+      else if (!c.convex) text += " · area not convex: lines may leave it";
+    }
+    setText(this.coverInfo, text);
+    this.coverInfo.className = ok ? "note" : "note warn";
+    if (this.generateBtn) setEnabled(this.generateBtn, ok, text);
+  }
+
+  private cover(): void {
+    const o = this.coverOptions();
+    if (typeof o === "string") return;
+    const c = coverArea(this.editor.plan.area, o);
+    if (!c.points.length || c.points.length > MAX_WAYPOINTS) return;
+    this.editor.change({ ...this.editor.plan, wp: c.points });
+    this.editor.setTool(null);
   }
 
   private proposeFence(): void {

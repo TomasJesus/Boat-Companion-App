@@ -158,7 +158,9 @@ def test_time_factor_makes_it_faster():
     assert fast.upload(square_route())["ok"]
     fast.command(p.ARM)
     fast.command(p.START)
-    fast.run_seconds(21)  # 210 simulated seconds
+    fast.run_seconds(1)
+    assert fast.telemetry()["spd"] == 15.0  # what is seen in real time: 1.5 m/s x 10
+    fast.run_seconds(20)  # 210 simulated seconds in all
     assert fast.events()[-1] == p.EV_MISSION_DONE
 
 

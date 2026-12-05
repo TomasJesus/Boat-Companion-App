@@ -1,31 +1,37 @@
-// The Mission map (Leaflet + OpenStreetMap tiles).
-//
-// Plan view: the plan being edited. Click the map to place a point for the active tool, drag
-// markers to move them, click a small diamond to insert a point, right-click to delete.
-// Live view: the route that is on the boat (as the backend uploaded it), waypoints done /
-// next, the boat and its track.
-//
-// Everything is drawn with vector layers and div icons, so route, boat and track stay visible
-// when the tiles cannot load (no internet at the lake).
+// The Mission map (Leaflet + OSM tiles). Only vector layers and div icons, so route and boat
+// are still drawn when the tiles cannot load.
+// Plan view: a map click adds a point only while a tool is on. Markers: click selects, drag
+// moves, right-click opens a menu. Live view: the route on the boat, progress, boat, track.
 
 import L from "leaflet";
 import { ARM_ARMED, type LatLon } from "../../api/protocol";
 import { insideFence } from "../../route/checks";
-import { edit, routeOnBoat, sequence, type Plan } from "../../route/model";
+import { edit, movePoint, pointAt, pointName, routeOnBoat, sameRef, sequence, sequenceRefs, type Plan, type PointRef } from "../../route/model";
 import { isLive } from "../../state/stale";
 import type { MissionView } from "../../state/rules";
 import type { AppState } from "../../state/store";
 import { h } from "../../ui/dom";
-import type { Editor } from "./editor";
+import { fmtLatLon, openMenu, openPositionForm, closeMenu, type MenuItem } from "../../ui/menu";
+import type { Editor, Tool } from "./editor";
+import { PlaceSearch } from "./search";
 
-// Where the map opens before there is a plan or a boat position: Sønderborg, the project's
-// home (the simulator starts there too).
+// Before there is a plan or a boat: Sønderborg (the simulator's home).
 const DEFAULT_CENTER: LatLon = [54.911, 9.785];
 const DEFAULT_ZOOM = 15;
+const LONG_PRESS_MS = 500; // a press this long was an attempt to drag, not a click
 
 const ROUTE_COLOUR = "#1F2A33";
 const FENCE_COLOUR = "#D6336C";
+const AREA_COLOUR = "#9C00FF";
 const TRACK_COLOUR = "#9C00FF";
+
+export const TOOLS: { tool: Tool; label: string; key: string; hint: string }[] = [
+  { tool: "start", label: "START", key: "S", hint: "Click the map to place Start" },
+  { tool: "end", label: "END", key: "E", hint: "Click the map to place End" },
+  { tool: "route", label: "ROUTE", key: "R", hint: "Click the map to add waypoints" },
+  { tool: "area", label: "AREA", key: "A", hint: "Click the map to outline the area to cover" },
+  { tool: "fence", label: "GEOFENCE", key: "G", hint: "Click the map to add geofence corners" },
+];
 
 function icon(cls: string, text: string, size: number): L.DivIcon {
   return L.divIcon({ className: "", html: `<div class="mk ${cls}">${text}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
@@ -39,26 +45,35 @@ const boatIcon = L.divIcon({
 });
 
 const fenceStyle: L.PolylineOptions = { color: FENCE_COLOUR, weight: 2, dashArray: "8 6", fillColor: FENCE_COLOUR, fillOpacity: 0.05, interactive: false };
+const areaStyle: L.PolylineOptions = { color: AREA_COLOUR, weight: 2, dashArray: "3 5", fillColor: AREA_COLOUR, fillOpacity: 0.1, interactive: false };
+
+function copy(p: LatLon): void {
+  void navigator.clipboard?.writeText(fmtLatLon(p)).catch(() => undefined);
+}
 
 export class MissionMap {
   readonly map: L.Map;
   private view: MissionView = "plan";
   private planLayer = L.layerGroup();
   private liveLayer = L.layerGroup();
-  private routeLine: L.Polyline | null = null; // the plan's line, updated live while dragging
+  private routeLine: L.Polyline | null = null; // updated while dragging
   private fencePoly: L.Polygon | null = null;
+  private areaPoly: L.Polygon | null = null;
   private handles = L.layerGroup(); // insert diamonds, hidden while dragging
   private track = L.polyline([], { color: TRACK_COLOUR, weight: 3, opacity: 0.9, interactive: false });
   private boat = L.marker(DEFAULT_CENTER, { icon: boatIcon, interactive: false, keyboard: false, zIndexOffset: 1000 });
   private boatShown = false;
+  private boatButton!: HTMLAnchorElement;
   private liveKey = "";
   private centredOnBoat = false;
   private tilesFailing = false;
+  private pressedAt = 0;
   private offlineChip: HTMLElement;
-  private toolstrip: HTMLElement;
+  private toolstrip = h("div", { class: "toolstrip" });
+  private hint = h("div", { class: "map-chip hint" });
   private legend: HTMLElement;
 
-  constructor(container: HTMLElement, private editor: Editor) {
+  constructor(private container: HTMLElement, private editor: Editor) {
     this.map = L.map(container, { zoomControl: false, attributionControl: true }).setView(DEFAULT_CENTER, DEFAULT_ZOOM);
     const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
@@ -68,7 +83,7 @@ export class MissionMap {
     tiles.on("tileload", () => this.setTilesFailing(false));
 
     L.control.zoom({ position: "topright" }).addTo(this.map);
-    this.addFitControl();
+    this.addButtons();
     L.control.scale({ imperial: false, position: "bottomright" }).addTo(this.map);
     this.map.attributionControl.setPrefix(false);
 
@@ -76,22 +91,25 @@ export class MissionMap {
     this.liveLayer.addTo(this.map);
     this.track.addTo(this.map);
 
+    this.map.on("mousedown", () => (this.pressedAt = Date.now()));
     this.map.on("click", (e: L.LeafletMouseEvent) => this.clickMap([e.latlng.lat, e.latlng.lng]));
+    this.map.on("contextmenu", (e: L.LeafletMouseEvent) => this.mapMenu([e.latlng.lat, e.latlng.lng], e.originalEvent));
+    this.map.on("movestart zoomstart", () => closeMenu());
 
-    // Overlays drawn by the app on top of the map (not Leaflet controls).
-    this.toolstrip = h("div", { class: "toolstrip" });
+    // App overlays on the map (not Leaflet controls).
+    const search = new PlaceSearch(this.map);
     this.legend = h("div", { class: "map-chip" },
       h("span", { class: "legend" }, h("i", { style: "border-top-style: dotted; border-color: #C9D1D9" }), "route on boat"),
       h("span", { class: "legend" }, h("i", { style: `border-color: ${TRACK_COLOUR}` }), "track"),
       h("span", { class: "legend" }, h("i", { style: `border-top-style: dashed; border-color: ${FENCE_COLOUR}` }), "geofence"));
     this.offlineChip = h("div", { class: "map-chip", hidden: true }, "Map tiles not loading (offline?) – route and boat are still drawn");
-    const top = h("div", { class: "map-overlay", style: "top: 8px; left: 8px; flex-direction: column" }, this.toolstrip, this.offlineChip);
-    const bottom = h("div", { class: "map-overlay", style: "bottom: 22px; left: 8px" }, this.legend);
+    const top = h("div", { class: "map-overlay top" }, h("div", { class: "row wrap" }, this.toolstrip, search.el), this.hint, this.offlineChip);
+    const bottom = h("div", { class: "map-overlay bottom" }, this.legend);
     for (const el of [top, bottom]) {
       L.DomEvent.disableClickPropagation(el);
+      L.DomEvent.disableScrollPropagation(el);
       container.append(el);
     }
-    // The map's container changes size when the side panel or the view changes.
     new ResizeObserver(() => this.map.invalidateSize()).observe(container);
   }
 
@@ -101,21 +119,26 @@ export class MissionMap {
     this.offlineChip.hidden = !failing;
   }
 
-  private addFitControl(): void {
-    const Fit = L.Control.extend({
+  /** FIT and BOAT, under the zoom buttons. */
+  private addButtons(): void {
+    const button = (text: string, title: string, run: () => void) => {
+      const a = h("a", { href: "#", class: "text", title, role: "button" }, text);
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (!a.classList.contains("leaflet-disabled")) run();
+      });
+      return a;
+    };
+    const Buttons = L.Control.extend({
       onAdd: () => {
-        const bar = h("div", { class: "leaflet-bar" });
-        const a = h("a", { href: "#", class: "fit", title: "Show the whole route", role: "button" }, "FIT");
-        a.addEventListener("click", (e) => {
-          e.preventDefault();
-          this.fit();
-        });
-        bar.append(a);
+        this.boatButton = button("BOAT", "Centre on the boat", () => this.map.setView(this.boat.getLatLng(), Math.max(this.map.getZoom(), 16)));
+        this.boatButton.classList.add("leaflet-disabled");
+        const bar = h("div", { class: "leaflet-bar" }, button("FIT", "Show the whole route", () => this.fit()), this.boatButton);
         L.DomEvent.disableClickPropagation(bar);
         return bar;
       },
     });
-    new Fit({ position: "topright" }).addTo(this.map);
+    new Buttons({ position: "topright" }).addTo(this.map);
   }
 
   setView(view: MissionView): void {
@@ -123,127 +146,140 @@ export class MissionMap {
     this.liveKey = "";
     this.legend.parentElement!.hidden = view !== "live";
     this.toolstrip.hidden = view !== "plan";
+    closeMenu();
     this.renderPlan();
   }
 
-  /** Fit the map to the route, the geofence and the boat. */
-  fit(boat?: LatLon | null): void {
+  /** Fit the map to the route, geofence, area and boat. */
+  fit(): void {
     const p = this.editor.plan;
-    const pts: LatLon[] = [...sequence(p), ...p.fence];
+    const pts: LatLon[] = [...sequence(p), ...p.fence, ...p.area];
     if (this.boatShown) {
       const b = this.boat.getLatLng();
       pts.push([b.lat, b.lng]);
-    } else if (boat) pts.push(boat);
+    }
     if (pts.length === 1) this.map.setView(pts[0], 17);
     else if (pts.length > 1) this.map.fitBounds(L.latLngBounds(pts), { padding: [40, 40], maxZoom: 18 });
   }
 
-  // ---------------------------------------------------------------- Plan view (editing)
+  // ---------------------------------------------------------------- Plan view
 
   private clickMap(p: LatLon): void {
+    const e = this.editor;
     if (this.view !== "plan") return;
-    const e = this.editor;
-    const plan = e.plan;
-    if (e.tool === "ends") {
-      if (e.endTarget === "start") {
-        e.change(edit.setStart(plan, p));
-        if (!e.plan.end) e.setEndTarget("end");
-      } else {
-        e.change(edit.setEnd(plan, p));
-      }
-    } else if (e.tool === "route") {
-      e.change(edit.addWaypoint(plan, p));
-    } else {
-      e.change(edit.addCorner(plan, p));
+    if (!e.tool) {
+      e.select(null); // a click on empty map clears the selection
+      return;
     }
+    if (Date.now() - this.pressedAt > LONG_PRESS_MS) return;
+    this.addPoint(e.tool, p);
   }
 
-  private toolButtons(): void {
+  private addPoint(tool: Tool, p: LatLon): void {
     const e = this.editor;
-    const tools: [typeof e.tool, string][] = [["ends", "START / END"], ["route", "ROUTE"], ["fence", "GEOFENCE"]];
-    this.toolstrip.replaceChildren(
-      ...tools.map(([tool, label]) => h("button", { type: "button", class: tool === e.tool ? "on" : "", onclick: () => e.setTool(tool) }, label)),
-      h("button", { type: "button", title: "Undo (Ctrl+Z)", disabled: !e.canUndo, onclick: () => e.undo() }, "UNDO"));
+    if (tool === "start") {
+      e.change(edit.setStart(e.plan, p));
+      if (!e.plan.end) e.setTool("end");
+    } else if (tool === "end") {
+      e.change(edit.setEnd(e.plan, p));
+      e.setTool(null);
+    } else if (tool === "route") e.change(edit.addWaypoint(e.plan, p));
+    else if (tool === "area") e.change(edit.addAreaCorner(e.plan, p));
+    else e.change(edit.addCorner(e.plan, p));
   }
 
-  /** Rebuild the plan's layers (after every edit; cheap for 50 waypoints and 30 corners). */
+  private renderToolstrip(): void {
+    const e = this.editor;
+    this.toolstrip.replaceChildren(
+      ...TOOLS.map((t) => h("button", { type: "button", class: t.tool === e.tool ? "on" : "", title: `${t.hint} (${t.key}, Esc to stop)`, onclick: () => e.setTool(e.tool === t.tool ? null : t.tool) }, t.label)),
+      h("span", { class: "sep" }),
+      h("button", { type: "button", title: "Undo (Ctrl+Z)", disabled: !e.canUndo, onclick: () => e.undo() }, "UNDO"),
+      h("button", { type: "button", title: "Redo (Ctrl+Y)", disabled: !e.canRedo, onclick: () => e.redo() }, "REDO"));
+    const tool = TOOLS.find((t) => t.tool === e.tool);
+    this.hint.textContent = tool ? `${tool.hint} · Esc to stop` : "";
+    this.hint.hidden = !tool || this.view !== "plan";
+    this.container.classList.toggle("tool-on", !!tool && this.view === "plan");
+  }
+
+  /** Rebuild the plan's layers (after every edit or selection; cheap at these sizes). */
   renderPlan(): void {
     this.planLayer.clearLayers();
     this.handles = L.layerGroup();
-    this.routeLine = null;
-    this.fencePoly = null;
+    this.routeLine = this.fencePoly = this.areaPoly = null;
+    this.renderToolstrip();
     if (this.view !== "plan") return;
-    this.toolButtons();
 
     const e = this.editor;
     const plan = e.plan;
-    if (plan.fence.length >= 2) {
-      this.fencePoly = L.polygon(plan.fence, fenceStyle).addTo(this.planLayer);
-    }
+    if (plan.area.length >= 2) this.areaPoly = L.polygon(plan.area, areaStyle).addTo(this.planLayer);
+    if (plan.fence.length >= 2) this.fencePoly = L.polygon(plan.fence, fenceStyle).addTo(this.planLayer);
     this.routeLine = L.polyline(sequence(plan), { color: ROUTE_COLOUR, weight: 3, interactive: false }).addTo(this.planLayer);
     this.handles.addTo(this.planLayer);
 
-    const inside = insideFence(plan);
-    const offset = plan.start ? 1 : 0;
-    const bad = (seqIndex: number) => inside[seqIndex] === false;
-
-    // Insert diamonds: route legs (route tool) or fence edges (fence tool).
+    // Insert diamonds on the lines the active tool edits.
     const seq = sequence(plan);
+    const offset = plan.start ? 1 : 0;
     if (e.tool === "route") {
-      for (let i = 1; i < seq.length; i++) {
-        this.insertHandle(seq[i - 1], seq[i], "leg", (p) => edit.insertWaypoint(e.plan, i - offset, p));
-      }
-    } else if (e.tool === "fence" && plan.fence.length >= 2) {
-      const n = plan.fence.length;
-      for (let k = 0; k < (n >= 3 ? n : 1); k++) {
-        this.insertHandle(plan.fence[k], plan.fence[(k + 1) % n], "", (p) => edit.insertCorner(e.plan, k + 1, p));
-      }
+      for (let i = 1; i < seq.length; i++) this.insertHandle(seq[i - 1], seq[i], "leg", (p) => edit.insertWaypoint(e.plan, i - offset, p));
+    } else if (e.tool === "fence") {
+      this.ringHandles(plan.fence, "", (k, p) => edit.insertCorner(e.plan, k, p));
+    } else if (e.tool === "area") {
+      this.ringHandles(plan.area, "area", (k, p) => edit.insertAreaCorner(e.plan, k, p));
     }
 
-    // Fence corners: handles only while the fence tool is active.
-    if (e.tool === "fence") {
-      plan.fence.forEach((c, k) => {
-        this.dragMarker(c, icon("mk-corner", "", 14), 500, `Corner ${k + 1}`,
-          (p) => edit.moveCorner(e.plan, k, p), () => edit.deleteCorner(e.plan, k));
-      });
-    }
-
-    // Route markers: always draggable in the Plan view.
-    plan.wp.forEach((w, i) => {
-      this.dragMarker(w, icon(`mk-wp${bad(i + offset) ? " bad" : ""}`, String(i + 1), 26), 200, `Waypoint ${i + 1}`,
-        (p) => edit.moveWaypoint(e.plan, i, p), () => edit.deleteWaypoint(e.plan, i));
+    plan.area.forEach((c, i) => this.point({ kind: "area", i }, c, "mk-area", "", 12, 400));
+    plan.fence.forEach((c, i) => this.point({ kind: "corner", i }, c, "mk-corner", "", 14, 500));
+    const inside = insideFence(plan);
+    sequenceRefs(plan).forEach((ref, k) => {
+      const out = inside[k] === false ? " bad" : "";
+      if (ref.kind === "wp") this.point(ref, seq[k], `mk-wp${out}`, String(ref.i + 1), 26, 600);
+      else if (ref.kind === "end") this.point(ref, seq[k], `mk-end${out}`, "E", 32, 700);
+      else this.point(ref, seq[k], `mk-start${out}`, "S", 32, 800);
     });
-    if (plan.end) {
-      this.dragMarker(plan.end, icon(`mk-end${bad(seq.length - 1) ? " bad" : ""}`, "E", 32), 300, "End",
-        (p) => edit.setEnd(e.plan, p), () => edit.setEnd(e.plan, null));
-    }
-    if (plan.start) {
-      this.dragMarker(plan.start, icon(`mk-start${bad(0) ? " bad" : ""}`, "S", 32), 300, "Start",
-        (p) => edit.setStart(e.plan, p), () => edit.setStart(e.plan, null));
-    }
   }
 
-  private dragMarker(at: LatLon, ic: L.DivIcon, z: number, title: string, move: (p: LatLon) => Plan, remove: () => Plan): void {
-    const m = L.marker(at, { icon: ic, draggable: true, keyboard: false, zIndexOffset: z, title: `${title} – drag to move, right-click to delete` });
-    m.on("dragstart", () => this.planLayer.removeLayer(this.handles));
+  private ringHandles(ring: LatLon[], cls: string, insert: (k: number, p: LatLon) => Plan): void {
+    const n = ring.length;
+    if (n < 2) return;
+    for (let k = 0; k < (n >= 3 ? n : 1); k++) this.insertHandle(ring[k], ring[(k + 1) % n], cls, (p) => insert(k + 1, p));
+  }
+
+  private point(ref: PointRef, at: LatLon, cls: string, text: string, size: number, z: number): void {
+    const e = this.editor;
+    const selected = sameRef(ref, e.selected);
+    const m = L.marker(at, {
+      icon: icon(`${cls}${selected ? " sel" : ""}`, text, size),
+      draggable: true,
+      keyboard: false,
+      zIndexOffset: z + (selected ? 1000 : 0),
+      title: pointName(ref),
+      bubblingMouseEvents: false,
+    });
+    m.on("dragstart", () => {
+      closeMenu();
+      this.planLayer.removeLayer(this.handles);
+    });
     m.on("drag", () => {
       const ll = m.getLatLng();
-      this.preview(move([ll.lat, ll.lng]));
+      this.preview(movePoint(e.plan, ref, [ll.lat, ll.lng]));
     });
     m.on("dragend", () => {
       const ll = m.getLatLng();
-      this.editor.change(move([ll.lat, ll.lng]));
+      e.change(movePoint(e.plan, ref, [ll.lat, ll.lng]));
+      e.select(ref);
     });
+    m.on("click", () => e.select(sameRef(ref, e.selected) ? null : ref));
     m.on("contextmenu", (ev: L.LeafletMouseEvent) => {
-      L.DomEvent.preventDefault(ev.originalEvent);
-      this.editor.change(remove());
+      L.DomEvent.stop(ev.originalEvent);
+      e.select(ref);
+      this.pointMenu(ref, ev.originalEvent);
     });
     m.addTo(this.planLayer);
   }
 
   private insertHandle(a: LatLon, b: LatLon, cls: string, insert: (p: LatLon) => Plan): void {
     const mid: LatLon = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    const m = L.marker(mid, { icon: icon(`mk-mid ${cls}`.trim(), "", 10), draggable: true, keyboard: false, zIndexOffset: 100, title: "Click or drag to insert a point" });
+    const m = L.marker(mid, { icon: icon(`mk-mid ${cls}`.trim(), "", 10), draggable: true, keyboard: false, zIndexOffset: 100, title: "Click or drag to insert a point", bubblingMouseEvents: false });
     m.on("click", () => this.editor.change(insert(mid)));
     m.on("dragend", () => {
       const ll = m.getLatLng();
@@ -252,47 +288,84 @@ export class MissionMap {
     m.addTo(this.handles);
   }
 
-  /** While dragging: move only the lines (the markers are rebuilt when the drag ends). */
+  /** While dragging only the lines move; markers are rebuilt on dragend. */
   private preview(plan: Plan): void {
     this.routeLine?.setLatLngs(sequence(plan));
-    if (this.fencePoly) this.fencePoly.setLatLngs(plan.fence);
+    this.fencePoly?.setLatLngs(plan.fence);
+    this.areaPoly?.setLatLngs(plan.area);
+  }
+
+  // ---------------------------------------------------------------- right-click menus
+
+  private pointMenu(ref: PointRef, ev: MouseEvent): void {
+    const e = this.editor;
+    const p = pointAt(e.plan, ref);
+    if (!p) return;
+    const items: (MenuItem | null)[] = [
+      { label: "Edit position…", run: () => openPositionForm(ev.clientX, ev.clientY, pointName(ref), p, (q) => e.change(movePoint(e.plan, ref, q))) },
+      { label: "Copy coordinates", run: () => copy(p) },
+    ];
+    if (ref.kind === "start" || ref.kind === "wp") {
+      const index = ref.kind === "start" ? 0 : ref.i + 1; // the new waypoint's index
+      const seq = sequence(e.plan);
+      const next = seq[seq.indexOf(p) + 1];
+      items.push({
+        label: "Insert waypoint after",
+        disabled: !next,
+        run: () => e.change(edit.insertWaypoint(e.plan, index, [(p[0] + next[0]) / 2, (p[1] + next[1]) / 2])),
+      });
+    }
+    items.push(null, { label: "Delete", key: "Del", run: () => e.remove(ref) });
+    openMenu(ev.clientX, ev.clientY, pointName(ref), items);
+  }
+
+  private mapMenu(p: LatLon, ev: MouseEvent): void {
+    if (this.view !== "plan") return;
+    const e = this.editor;
+    openMenu(ev.clientX, ev.clientY, fmtLatLon(p), [
+      { label: "Add waypoint here", run: () => this.addPoint("route", p) },
+      { label: "Set start here", run: () => this.addPoint("start", p) },
+      { label: "Set end here", run: () => this.addPoint("end", p) },
+      { label: "Add geofence corner here", run: () => this.addPoint("fence", p) },
+      null,
+      { label: "Copy coordinates", run: () => copy(p) },
+      { label: "Stop tool", key: "Esc", disabled: !e.tool, run: () => e.setTool(null) },
+    ]);
   }
 
   // ---------------------------------------------------------------- live layers
 
-  /** Boat, track and (Live view) the route on the boat. Called on every state change. */
+  /** Boat, track and (Live view) the route on the boat. On every state change. */
   renderLive(state: AppState, now: number): void {
     const tel = state.tel;
     const live = isLive(state, now);
 
-    // The boat (in both views).
     if (tel && Number.isFinite(tel.lat) && Number.isFinite(tel.lon)) {
       this.boat.setLatLng([tel.lat, tel.lon]);
       if (!this.boatShown) {
         this.boat.addTo(this.map);
         this.boatShown = true;
+        this.boatButton.classList.remove("leaflet-disabled");
       }
       const el = this.boat.getElement();
       el?.querySelector(".rot")?.setAttribute("transform", `rotate(${Math.round(tel.hdg)})`);
-      const hull = el?.querySelector(".hull");
-      hull?.setAttribute("fill", !live || !tel.fix ? "#9AA6B2" : tel.arm === ARM_ARMED ? "#FFC933" : "#FFFFFF");
+      el?.querySelector(".hull")?.setAttribute("fill", !live || !tel.fix ? "#9AA6B2" : tel.arm === ARM_ARMED ? "#FFC933" : "#FFFFFF");
       if (el) el.title = `Boat${live ? "" : " (old position)"}${tel.fix ? "" : " – no GPS fix"}`;
-      // With nothing planned yet, show where the boat is (once).
+      // Nothing planned yet: show where the boat is (once).
       const p = this.editor.plan;
-      if (!this.centredOnBoat && !p.start && !p.end && !p.wp.length) {
-        this.map.setView([tel.lat, tel.lon], 17);
-      }
+      if (!this.centredOnBoat && !p.start && !p.end && !p.wp.length) this.map.setView([tel.lat, tel.lon], 17);
       this.centredOnBoat = true;
     }
 
-    // The track since the last "started" event this page saw.
-    if (this.track.getLatLngs().length !== state.track.length) this.track.setLatLngs(state.track);
+    // The track belongs to the Live view only.
+    const track = this.view === "live" ? state.track : [];
+    if (this.track.getLatLngs().length !== track.length) this.track.setLatLngs(track);
 
     if (this.view !== "live") {
       this.liveLayer.clearLayers();
       return;
     }
-    // Route on the boat: rebuilt only when it or the boat's progress changes.
+    // Rebuilt only when the route or the boat's progress changes.
     const route = routeOnBoat(state.boatRoute, tel ? tel.route : undefined, this.editor.plan);
     const key = `${route?.id ?? "-"}|${route?.wp.length}|${tel?.wp ?? -1}|${tel?.mode ?? ""}`;
     if (key === this.liveKey) return;
@@ -301,9 +374,8 @@ export class MissionMap {
     if (!route) return;
 
     if (route.fence.length >= 3) L.polygon(route.fence, fenceStyle).addTo(this.liveLayer);
-    const points = [route.start, ...route.wp, route.end];
-    L.polyline(points, { color: ROUTE_COLOUR, weight: 3, dashArray: "1 8", lineCap: "round", interactive: false }).addTo(this.liveLayer);
-    const next = tel?.wp ?? -1; // index into wp + [end]; -1 when not on a mission
+    L.polyline([route.start, ...route.wp, route.end], { color: ROUTE_COLOUR, weight: 3, dashArray: "1 8", lineCap: "round", interactive: false }).addTo(this.liveLayer);
+    const next = tel?.wp ?? -1; // index into wp + [end]; -1 = not on a mission
     route.wp.forEach((w, i) => {
       const cls = next < 0 ? "" : i < next ? " done" : i === next ? " target" : "";
       L.marker(w, { icon: icon("mk-wp" + cls, String(i + 1), 26), interactive: false, keyboard: false }).addTo(this.liveLayer);

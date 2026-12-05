@@ -1,6 +1,5 @@
-// Geometry for the route editor. Routes are a few hundred metres across, so a flat local
-// projection (metres east / north of a reference point) is accurate enough for the checks
-// and the geofence proposal. Distances shown to the user use the haversine formula.
+// Geometry for the route editor. Routes are small, so a flat local projection (metres east /
+// north of a reference) is accurate enough. Shown distances use haversine.
 
 import type { LatLon } from "../api/protocol";
 

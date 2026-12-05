@@ -1,5 +1,5 @@
-// When is the boat data "live" and when is it stale? Telemetry comes about once a second; if
-// none has arrived for STALE_AFTER_MS, every value is shown greyed out with its age.
+// Live or stale? Telemetry comes about once a second; after STALE_AFTER_MS without any,
+// values are greyed out with their age.
 
 import type { AppState } from "./store";
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { rxTel, statusEnv } from "../test/fixtures";
-import { MAX_MESSAGES, initialState, reduce, Store, type AppState } from "./store";
+import { MAX_MESSAGES, clearTrack, initialState, reduce, Store, type AppState } from "./store";
 
 function apply(state: AppState, ...envs: Parameters<typeof reduce>[1][]): AppState {
   return envs.reduce(reduce, state);
@@ -43,6 +43,24 @@ describe("store", () => {
     expect(s.track).toEqual([[1, 1]]);
     s = apply(s, rxTel(3, { lat: 2, lon: 2, mode: "mission" }), rxTel(4, { lat: 2, lon: 2, mode: "mission" }), rxTel(5, { lat: 3, lon: 3, mode: "mission" }));
     expect(s.track).toEqual([[1, 1], [2, 2], [3, 3]]); // repeated positions are not added
+  });
+
+  it("clears the track, but not during a mission", () => {
+    let s = apply(initialState(), { kind: "rx", pc_ms: 1, line: "", msg: { t: "event", ms: 1, what: "started" } });
+    s = apply(s, rxTel(2, { lat: 2, lon: 2, mode: "mission" }));
+    expect(clearTrack(s)).toBe(s);
+    s = apply(s, rxTel(3, { lat: 2, lon: 2, mode: "idle" }));
+    expect(clearTrack(s).track).toEqual([]);
+  });
+
+  it("knows the simulator's time factor (1 when not given, null without the simulator)", () => {
+    expect(apply(initialState(), statusEnv()).simTimeFactor).toBe(1);
+    const fast = statusEnv();
+    if (fast.kind === "status") fast.link.sim = { in_range: true, time_factor: 10 };
+    expect(apply(initialState(), fast).simTimeFactor).toBe(10);
+    const real = statusEnv();
+    if (real.kind === "status") real.link.sim = undefined;
+    expect(apply(initialState(), real).simTimeFactor).toBeNull();
   });
 
   it("keeps only the newest messages", () => {

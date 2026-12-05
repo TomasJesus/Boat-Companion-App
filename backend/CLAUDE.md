@@ -16,10 +16,11 @@
 - `app/`: `__main__.py` (command line, uvicorn on 127.0.0.1), `paths.py` (data folder),
   `session_log.py`, `hub.py` (link <-> log <-> browsers, command ids, auto-reconnect, E-stop
   re-send, route upload; the browser envelope format is documented at its top), `server.py`
-  (FastAPI: `/api/status`, `/ws`, `POST /api/route/upload`, `POST /api/sim/range`, saved
-  routes `GET /api/routes`, `GET /api/routes/{file}`, `PUT /api/routes/{name}`, the built
+  (FastAPI: `/api/status`, `/ws`, `POST /api/route/upload`, `POST /api/sim/range`, `POST /api/sim/speed`, saved
+  routes `GET /api/routes`, `GET /api/routes/{file}`, `PUT /api/routes/{name}`, `GET /api/geocode?q=`, the built
   frontend from `frontend/dist`), `routes_store.py` (route GeoJSON files: safe file names,
-  atomic save, list). Later: REST for runs / logs.
+  atomic save, list), `geocode.py` (place search via OSM Nominatim: max 1 request / s,
+  identifying User-Agent, cached; tests use a fake fetch, never the internet). Later: REST for runs / logs.
 - `boat_link/`: the only code that talks to the boat. `base.py`: `BoatLink` (`connect`,
   `disconnect`, `send(message)`, `startup` / `shutdown`; events `LinkConnected`,
   `LinkDisconnected`, `LinkMessage`, `LinkBadLine`, `LinkError` to listeners).

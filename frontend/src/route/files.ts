@@ -1,5 +1,5 @@
-// Route files: GeoJSON (save / load / export, docs/PLAN.md 5) and GPX (export only).
-// GeoJSON coordinates are [lon, lat]; everywhere else the app uses [lat, lon].
+// Route files: GeoJSON (save / load / export, PLAN.md 5) and GPX (export only).
+// GeoJSON is [lon, lat]; the rest of the app uses [lat, lon].
 
 import type { LatLon } from "../api/protocol";
 import { DEFAULT_MARGIN, type Plan } from "./model";
@@ -13,15 +13,24 @@ function feature(role: string, geometry: object) {
   return { type: "Feature", properties: { role }, geometry };
 }
 
+function polygon(points: LatLon[]) {
+  return { type: "Polygon", coordinates: [[...points.map(pos), pos(points[0])]] }; // rings are closed
+}
+
+function openRing(coords: unknown): LatLon[] | null {
+  if (!Array.isArray(coords) || !Array.isArray(coords[0]) || !coords[0].every(isPosition)) return null;
+  const ring = (coords[0] as Position[]).map(latlon);
+  const closed = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1];
+  return closed ? ring.slice(0, -1) : ring;
+}
+
 export function toGeoJSON(plan: Plan, draft: boolean, created = new Date()): object {
   const features = [];
   if (plan.start) features.push(feature("start", { type: "Point", coordinates: pos(plan.start) }));
   if (plan.wp.length) features.push(feature("waypoints", { type: "LineString", coordinates: plan.wp.map(pos) }));
   if (plan.end) features.push(feature("end", { type: "Point", coordinates: pos(plan.end) }));
-  if (plan.fence.length) {
-    const ring = [...plan.fence.map(pos), pos(plan.fence[0])]; // GeoJSON rings are closed
-    features.push(feature("geofence", { type: "Polygon", coordinates: [ring] }));
-  }
+  if (plan.fence.length) features.push(feature("geofence", polygon(plan.fence)));
+  if (plan.area.length) features.push(feature("area", polygon(plan.area)));
   return {
     type: "FeatureCollection",
     properties: { name: plan.name, created: created.toISOString(), margin_m: plan.margin, draft },
@@ -34,7 +43,7 @@ function isPosition(v: unknown): v is Position {
     Number.isFinite(v[0]) && Number.isFinite(v[1]) && Math.abs(v[0]) <= 180 && Math.abs(v[1]) <= 90;
 }
 
-/** Read a route file. Throws an Error with a plain-words message when it cannot be used. */
+/** Read a route file. Throws a plain-words Error when it cannot be used. */
 export function fromGeoJSON(data: unknown, fallbackName = "Route"): Plan {
   const fc = data as { type?: unknown; properties?: Record<string, unknown>; features?: unknown };
   if (!fc || fc.type !== "FeatureCollection" || !Array.isArray(fc.features)) throw new Error("not a GeoJSON route file");
@@ -46,6 +55,7 @@ export function fromGeoJSON(data: unknown, fallbackName = "Route"): Plan {
     wp: [],
     fence: [],
     margin: typeof props.margin_m === "number" && props.margin_m > 0 ? props.margin_m : DEFAULT_MARGIN,
+    area: [],
   };
   for (const f of fc.features as { properties?: { role?: unknown }; geometry?: { type?: unknown; coordinates?: unknown } }[]) {
     const role = f?.properties?.role;
@@ -53,11 +63,8 @@ export function fromGeoJSON(data: unknown, fallbackName = "Route"): Plan {
     if (role === "start" && isPosition(coords)) plan.start = latlon(coords);
     else if (role === "end" && isPosition(coords)) plan.end = latlon(coords);
     else if (role === "waypoints" && Array.isArray(coords) && coords.every(isPosition)) plan.wp = coords.map(latlon);
-    else if (role === "geofence" && Array.isArray(coords) && Array.isArray(coords[0]) && coords[0].every(isPosition)) {
-      const ring = (coords[0] as Position[]).map(latlon);
-      const closed = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1];
-      plan.fence = closed ? ring.slice(0, -1) : ring;
-    }
+    else if (role === "geofence") plan.fence = openRing(coords) ?? plan.fence;
+    else if (role === "area") plan.area = openRing(coords) ?? plan.area;
   }
   return plan;
 }

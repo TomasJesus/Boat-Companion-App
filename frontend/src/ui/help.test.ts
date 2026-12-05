@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { h, setEnabled } from "./dom";
-import { help } from "./help";
+import { help, shownTip } from "./help";
 
 describe("dom helpers", () => {
   it("builds elements with attributes, listeners and children", () => {
@@ -26,10 +26,14 @@ describe("help button", () => {
   it("pins its tip open on click and closes on a click elsewhere", () => {
     const el = help("Explains things");
     document.body.append(el);
-    expect(el.querySelector(".tip")?.textContent).toBe("Explains things");
+    expect(shownTip()).toBeNull();
     el.click();
     expect(el.classList.contains("open")).toBe(true);
+    expect(shownTip()).toBe("Explains things");
+    el.dispatchEvent(new MouseEvent("mouseleave"));
+    expect(shownTip()).toBe("Explains things"); // pinned
     document.body.click();
     expect(el.classList.contains("open")).toBe(false);
+    expect(shownTip()).toBeNull();
   });
 });

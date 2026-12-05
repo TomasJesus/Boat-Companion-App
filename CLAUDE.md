@@ -166,7 +166,8 @@ on the day of the demo and honesty about limits matter more than features, range
 
 ### Code
 - Readable for students: small modules, type hints in Python, TypeScript types in the frontend,
-  comments that explain why. No clever abstractions without a reason.
+  short comments that explain why (one or two lines, no text walls). No clever abstractions
+  without a reason.
 - Python: one venv (`backend/.venv`), dependencies pinned in `requirements.txt`.
   JS: `package-lock.json` committed. All JS dependencies bundled by Vite (no CDN at run time).
 - Bluetooth I/O never blocks the event loop (async in FastAPI, events in the frontend). Bad or

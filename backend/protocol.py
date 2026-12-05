@@ -1,11 +1,10 @@
 """Message names and framing of the app <-> boat protocol.
 
-TEMPORARY PROTOCOL, FOR TESTING WITH THE SIMULATOR ONLY (docs/PROTOCOL.md, proto "temp-1").
-It is replaced by the real protocol at milestone M9. Every protocol name the backend uses lives
-here, so that change touches one file.
+TEMPORARY protocol "temp-1" (docs/PROTOCOL.md), simulator only, replaced in M9. Every
+protocol name lives here, so that change touches one file.
 
-Framing: one JSON object per line, compact, with a string type field "t". The functions here
-work on the line *without* its newline; the transports add / strip the newline.
+Framing: one compact JSON object per line with a type field "t". These functions work on
+the line without its newline; the transports add / strip it.
 """
 
 import json
@@ -72,7 +71,7 @@ WHY_NO_TYPE = "no_type"
 WHY_TOO_LONG = "too_long"
 
 # ---- route upload ----
-MAX_WAYPOINTS = 50
+MAX_WAYPOINTS = 100
 MAX_FENCE_CORNERS = 30
 CHUNK_SIZE = 200  # characters of route text per route_chunk
 MAX_CHUNKS = 64

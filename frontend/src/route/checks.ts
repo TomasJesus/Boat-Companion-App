@@ -1,6 +1,5 @@
-// The checks a route must pass before it can be exported or uploaded (docs/PLAN.md 4.3).
-// Geometry of the user's own route only: there is no land / water check. The boat should
-// refuse a route that fails the same checks (its own decision).
+// Checks a route must pass before export / upload (PLAN.md 4.3).
+// Geometry only: there is no land / water check.
 
 import { MAX_FENCE_CORNERS, MAX_WAYPOINTS, type LatLon } from "../api/protocol";
 import { centroid, distance, insidePolygon, segmentsIntersect, toXY, type XY } from "./geo";

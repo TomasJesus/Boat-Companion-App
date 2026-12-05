@@ -1,12 +1,8 @@
-// Decisions the UI makes from the boat's reported state (docs/PLAN.md 4.9). Pure functions,
-// unit-tested, so the safety-relevant rules are in one readable place:
-//
-// - Arm: one click, only with a known route on the boat. Never automatic.
-// - Start: only once the boat REPORTS armed and ready; the page asks once (the only dialog).
-// - Disarm: one click, whenever the boat reports armed.
-// - E-STOP: always pressable; its label shows what the boat confirmed, not what was sent.
-// - Mission view: switches to Live when the boat reports ARMED; it never switches back by
-//   itself (after disarm / E-stop / the end it keeps showing where the boat is).
+// UI decisions from the boat's reported state (PLAN.md 4.9). Pure and tested:
+// - Arm: one click, needs a known route on the boat. Never automatic.
+// - Start: only once the boat reports armed; asks once.
+// - Disarm: one click while armed. E-STOP: always pressable, label shows what the boat confirmed.
+// - View: to Live when the boat reports ARMED; never back by itself.
 
 import { ARM_ARMED, ARM_DISARMED, MODE_READY } from "../api/protocol";
 import type { EstopInfo } from "../api/envelopes";

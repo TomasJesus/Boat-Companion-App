@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { goodPlan, S } from "../../test/fixtures";
-import { edit, emptyPlan } from "../../route/model";
+import { deletePoint, edit, emptyPlan } from "../../route/model";
 import { Editor } from "./editor";
 
 /** In-memory stand-in for localStorage. */
@@ -23,8 +23,14 @@ describe("plan editor", () => {
     a.change(edit.setStart(a.plan, S));
     const b = new Editor(storage);
     expect(b.plan.start).toEqual(S);
-    expect(b.tool).toBe("ends"); // end still missing
-    expect(b.endTarget).toBe("end");
+    expect(b.tool).toBeNull(); // a click on the map does nothing until a tool is chosen
+  });
+
+  it("reads a stored plan from before the survey area existed", () => {
+    const storage = memoryStorage();
+    const { area: _, ...old } = { ...emptyPlan(), start: S };
+    storage.setItem("boatcompanion.plan.v1", JSON.stringify({ plan: old, saved: null }));
+    expect(new Editor(storage).plan.area).toEqual([]);
   });
 
   it("ignores a broken stored copy", () => {
@@ -42,6 +48,32 @@ describe("plan editor", () => {
     e.undo();
     expect(e.plan.start).toBeNull();
     expect(e.canUndo).toBe(false);
+  });
+
+  it("redoes what was undone until the next edit", () => {
+    const e = new Editor(null);
+    e.change(edit.setStart(e.plan, S));
+    e.undo();
+    expect(e.canRedo).toBe(true);
+    e.redo();
+    expect(e.plan.start).toEqual(S);
+    e.undo();
+    e.change(edit.addWaypoint(e.plan, S));
+    expect(e.canRedo).toBe(false);
+  });
+
+  it("drops the selection when the selected point is gone", () => {
+    const e = new Editor(null);
+    e.change(goodPlan());
+    e.select({ kind: "wp", i: 1 });
+    expect(e.selected).toEqual({ kind: "wp", i: 1 });
+    e.change(deletePoint(e.plan, { kind: "wp", i: 1 }));
+    expect(e.selected).toBeNull();
+    e.select({ kind: "wp", i: 0 });
+    e.remove({ kind: "wp", i: 0 });
+    expect(e.selected).toBeNull();
+    e.select({ kind: "wp", i: 7 }); // no such point
+    expect(e.selected).toBeNull();
   });
 
   it("knows unsaved work", () => {
@@ -65,5 +97,17 @@ describe("plan editor", () => {
     e.setTool("fence");
     e.change(e.plan); // same plan: nothing
     expect(calls).toBe(2);
+  });
+});
+
+describe("removing points", () => {
+  it("keeps the same point selected when one before it goes", () => {
+    const e = new Editor(null);
+    e.change(goodPlan());
+    const second = e.plan.wp[1];
+    e.select({ kind: "wp", i: 1 });
+    e.remove({ kind: "wp", i: 0 });
+    expect(e.selected).toEqual({ kind: "wp", i: 0 });
+    expect(e.plan.wp[0]).toEqual(second);
   });
 });

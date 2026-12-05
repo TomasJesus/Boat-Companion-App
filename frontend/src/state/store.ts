@@ -1,8 +1,5 @@
 // The app's picture of the boat, built only from what the backend forwards.
-//
-// `reduce` is a pure function (state + envelope -> new state), so it is easy to test. The
-// Store class around it holds the current state and tells the views when it changes.
-// Rule: the arm state shown is always the one the boat reported, never what the app sent.
+// `reduce` is pure (state + envelope -> state); Store holds the state and notifies views.
 
 import type { BoatRoute, EstopInfo, Envelope, UploadInfo } from "../api/envelopes";
 import {
@@ -30,6 +27,7 @@ export interface AppState {
   linkConnected: boolean; // backend <-> boat
   linkText: string;
   simInRange: boolean | null; // simulator only
+  simTimeFactor: number | null; // simulator only: simulated time × this
   logFile: string | null;
   proto: string | null;
   hello: Hello | null;
@@ -56,6 +54,7 @@ export function initialState(): AppState {
     linkConnected: false,
     linkText: "",
     simInRange: null,
+    simTimeFactor: null,
     logFile: null,
     proto: null,
     hello: null,
@@ -88,6 +87,7 @@ export function reduce(state: AppState, env: Envelope): AppState {
         linkConnected: env.link.connected,
         linkText: env.link.description,
         simInRange: env.link.sim ? env.link.sim.in_range : null,
+        simTimeFactor: env.link.sim ? env.link.sim.time_factor ?? 1 : null,
         logFile: env.log_file,
         proto: env.proto,
         hello: env.boat.hello,
@@ -146,6 +146,12 @@ export function reduce(state: AppState, env: Envelope): AppState {
   }
 }
 
+/** Forget the track, unless the boat is still on a mission. */
+export function clearTrack(state: AppState): AppState {
+  if (state.tel?.mode === MODE_MISSION || !state.track.length) return state;
+  return { ...state, track: [] };
+}
+
 type Listener = (state: AppState) => void;
 
 export class Store {
@@ -163,6 +169,11 @@ export class Store {
   set(next: AppState): void {
     this.current = next;
     for (const listener of this.listeners) listener(next);
+  }
+
+  clearTrack(): void {
+    const next = clearTrack(this.current);
+    if (next !== this.current) this.set(next);
   }
 
   setSocket(socket: SocketState): void {

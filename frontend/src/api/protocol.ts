@@ -1,8 +1,5 @@
-// Names from the app <-> boat protocol that the frontend needs.
-//
-// TEMPORARY PROTOCOL, FOR TESTING WITH THE SIMULATOR ONLY (docs/PROTOCOL.md, proto "temp-1").
-// Mirrors backend/protocol.py. Replaced at milestone M9; every protocol name the frontend
-// uses lives in this file so that change touches one place.
+// Protocol names the frontend needs. Mirrors backend/protocol.py.
+// TEMPORARY protocol "temp-1" (docs/PROTOCOL.md), simulator only, replaced in M9.
 
 export type LatLon = [lat: number, lon: number];
 
@@ -70,7 +67,7 @@ export interface Ack extends BoatMessage {
 }
 
 // ---- route limits ----
-export const MAX_WAYPOINTS = 50;
+export const MAX_WAYPOINTS = 100;
 export const MAX_FENCE_CORNERS = 30;
 
 /** Plain words for the "why" of a refusal (shown inline, never in a dialog). */

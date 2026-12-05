@@ -1,6 +1,5 @@
-// The top bar: name, page tabs, boat state chips and the E-STOP button.
-// It lives outside the pages, so E-STOP is on every page and never covered by the page's
-// one dialog (the Start confirmation covers the page area only).
+// Top bar: name, tabs, boat state chips, E-STOP. Outside the pages, so E-STOP is on every
+// page and never covered by the Start dialog.
 
 import type { Connection } from "../api/connection";
 import { ARM_ARMED } from "../api/protocol";
@@ -74,7 +73,7 @@ export class TopBar {
       tabs,
       h("div", { class: "spacer" }),
       h("div", { class: "chips" }, this.link.el, this.arm.el, this.mode.el, this.batt.el,
-        help("Shown as the boat reports it. Greyed out when no data came for 3 s; LINK then shows how old the data is.", "right")),
+        help("Shown as the boat reports it. Greyed out when no data came for 3 s; LINK then shows how old the data is.")),
       this.estopFrame);
 
     store.subscribe((state) => {

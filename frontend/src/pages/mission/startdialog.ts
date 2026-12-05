@@ -1,7 +1,5 @@
-// The Start confirmation: the app's only dialog (CLAUDE.md, Safety). It covers the Mission
-// page only, never the top bar, so E-STOP stays reachable. It says what will happen and
-// closes by itself when the boat can no longer start (disarmed, link lost, …).
-// Cancel has the focus, so Enter never starts the boat by accident.
+// The Start confirmation, the app's only dialog. Covers the page, never the top bar (E-STOP).
+// Cancel has the focus; closes itself when the boat can no longer start.
 
 import { routeLength } from "../../route/model";
 import { h } from "../../ui/dom";

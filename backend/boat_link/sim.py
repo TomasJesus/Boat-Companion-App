@@ -1,15 +1,10 @@
 """SimLink: a BoatLink to the simulated boat (sim.SimBoat), in the same process.
 
-Messages still travel as encoded text lines, so the simulator exercises the same encode /
-decode path as a real link. Lines from the boat are delivered on the next turn of the event
-loop (never inside send()), like data arriving over a wire.
+Messages travel as encoded lines (same encode / decode path as a real link), delivered on the
+next event-loop turn like data over a wire. The boat keeps running while the link is down.
 
-The simulated boat runs from backend start to stop, whether or not the link is connected:
-a real boat keeps going when the link drops.
-
-Range: `set_in_range(False)` takes the link down as if the boat sailed out of Bluetooth range
-(connect then fails until it is back in range). With `dropouts=True` that happens by itself
-now and then, like at the lake.
+Range: `set_in_range(False)` takes the link down as if out of Bluetooth range;
+`dropouts=True` does that by itself now and then.
 """
 
 import asyncio

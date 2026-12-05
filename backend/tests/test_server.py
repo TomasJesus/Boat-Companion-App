@@ -106,6 +106,14 @@ def test_other_web_pages_cannot_upload_or_touch_the_sim(client, hub):
     assert hub.link.in_range
 
 
+def test_sim_speed_endpoint(client, hub):
+    assert client.post("/api/sim/speed", json={"time_factor": 20}).json() == {"time_factor": 20}
+    assert hub.link.boat.time_factor == 20
+    assert client.get("/api/status").json()["link"]["sim"]["time_factor"] == 20
+    assert client.post("/api/sim/speed", json={"time_factor": 0}).status_code == 422
+    assert client.post("/api/sim/speed", json={"time_factor": 5}, headers={"Origin": "https://evil.example"}).status_code == 403
+
+
 def test_sim_range_endpoint(client):
     assert client.post("/api/sim/range", json={"in_range": False}).json() == {"in_range": False}
     status = client.get("/api/status").json()

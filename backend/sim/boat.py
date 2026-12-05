@@ -1,9 +1,8 @@
 """The simulated boat.
 
-Speaks the TEMPORARY protocol (docs/PROTOCOL.md, "temp-1") over text lines, exactly as the
-real boat would over Bluetooth: it receives lines, decodes them itself and answers with lines.
-It imitates the boat's *behaviour* (states, refusals, timing) with canned data; it does not
-reimplement the boat's navigation (it drives straight lines) or the bacteria detection.
+Lines in, lines out (TEMPORARY protocol "temp-1"), like the real boat over Bluetooth.
+Imitates behaviour (states, refusals, timing) with canned data; no real navigation (straight
+lines) and no bacteria detection.
 
 Behaviour (docs/PROTOCOL.md section 4):
 - boots disarmed and idle, never moves while disarmed;
@@ -18,7 +17,8 @@ Behaviour (docs/PROTOCOL.md section 4):
 Simulator-only conveniences (a real boat does not do these):
 - when a route is stored while the boat is not on a mission, the boat is put at the route's
   start point, as if the crew carried it there;
-- `time_factor` makes simulated time run faster than real time, for quicker tests.
+- `time_factor` makes simulated time run faster than real time (also changed live from the
+  app). Telemetry `spd` is the speed in real time (cruise × factor), what you see on the map.
 """
 
 import asyncio
@@ -156,7 +156,7 @@ class SimBoat:
             "lon": round(self.lon, 6),
             "fix": True,
             "hdg": round(self.heading) % 360,
-            "spd": round(self.speed, 2),
+            "spd": round(self.speed * self.time_factor, 2),  # m per real second
             "bat": round(self.battery),
             "route": self.route_id,
             "wp": self.next_wp,

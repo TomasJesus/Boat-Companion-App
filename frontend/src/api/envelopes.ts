@@ -1,5 +1,5 @@
-// Messages between the browser and the backend ("envelopes"). They are NOT the boat protocol:
-// they carry it. The authoritative list is at the top of backend/app/hub.py.
+// Browser <-> backend messages ("envelopes"); they carry the boat protocol.
+// The full list is at the top of backend/app/hub.py.
 
 import type { BoatMessage, Hello, LatLon, Telemetry } from "./protocol";
 
@@ -32,7 +32,7 @@ export interface BoatRoute {
 export interface Status {
   app: string;
   proto: string;
-  link: { kind: string; description: string; connected: boolean; sim?: { in_range: boolean } };
+  link: { kind: string; description: string; connected: boolean; sim?: { in_range: boolean; time_factor?: number } };
   data_dir: string | null;
   log_file: string | null;
   log_error: string | null;

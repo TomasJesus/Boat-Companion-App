@@ -1,6 +1,5 @@
-// The Live view's side panel: the boat's reported state in big numbers, a compass, the boat
-// buttons (ARM, START…, DISARM) and the newest messages.
-// Every value is what the boat reported; when it is older than 3 s it is greyed out.
+// Live view side panel: boat state, compass, ARM / START… / DISARM, newest messages.
+// Values are the boat's; greyed out when older than 3 s.
 
 import type { Connection } from "../../api/connection";
 import { type LatLon, ARM_ARMED, CMD_ARM, CMD_DISARM, MODE_MISSION, whyText } from "../../api/protocol";
@@ -91,7 +90,7 @@ export class LivePanel {
   private lastLogKey = "";
   private lastArm: string | undefined;
 
-  constructor(private editor: Editor, private connection: Connection, onSwitchView: () => void, private openStart: () => void) {
+  constructor(private editor: Editor, private connection: Connection, onSwitchView: () => void, private openStart: () => void, simSpeed: HTMLElement) {
     this.band = h("div", { class: "band" }, this.armText, this.modeText, this.wpText);
     this.armBtn = h("button", { class: "btn big arm", type: "button", onclick: () => void this.send(CMD_ARM, "Arm") }, "ARM");
     this.startBtn = h("button", { class: "btn big go", type: "button", onclick: () => this.openStart() }, "START…");
@@ -110,11 +109,12 @@ export class LivePanel {
         h("div", { class: "grid2" }, this.speed.el, this.toWp.el, this.battery.el, this.time.el),
         this.fix.el,
         h("fieldset", { class: "group" },
-          h("legend", {}, "Boat", help("ARM: one click (route must be on the boat). START asks once, then the boat drives the route on its own, also out of Bluetooth range. DISARM stops it at once. E-STOP (top right) works on every page.", "up")),
+          h("legend", {}, "Boat", help("ARM: one click (route must be on the boat). START asks once, then the boat drives the route on its own, also out of Bluetooth range. DISARM stops it at once. E-STOP (top right) works on every page.")),
           h("div", { class: "grid3" }, this.armBtn, this.startBtn, this.disarmBtn),
           this.cmdMsg),
+        simSpeed,
         h("fieldset", { class: "group" },
-          h("legend", {}, "Latest sample", help("Sensor results from the boat come with milestone M6.", "up")),
+          h("legend", {}, "Latest sample", help("Sensor results from the boat come with milestone M6.")),
           h("span", { class: "note" }, "–")),
         h("fieldset", { class: "group" }, h("legend", {}, "Messages"), this.log)));
   }

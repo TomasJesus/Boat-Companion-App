@@ -67,7 +67,7 @@ the boat answers again but does not do it twice.
 Route text (before chunking): compact JSON
 `{"start":[lat,lon],"wp":[[lat,lon],...],"end":[lat,lon],"fence":[[lat,lon],...]}`,
 6 decimals. Pieces of at most 200 characters. A route is never half stored: until
-`route_end` passes, the boat keeps its previous route. Limits: at most 50 waypoints, 30
+`route_end` passes, the boat keeps its previous route. Limits: at most 100 waypoints, 30
 geofence corners, 64 chunks; `route` id at most 16 characters (the app uses `r` + the CRC).
 The boat also refuses (`bad`) a route with a point outside its own geofence.
 

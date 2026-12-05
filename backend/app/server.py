@@ -1,9 +1,8 @@
-"""The FastAPI app: REST API, the live WebSocket and (once built) the frontend.
+"""The FastAPI app: REST API, the live WebSocket and the built frontend.
 
-It only listens on 127.0.0.1. Even so, any web page open in the user's browser could try to
-reach http://localhost and the WebSocket (browsers do not apply CORS to WebSockets), so every
-connection that can act on the boat must come from one of our own origins. Clients without
-an Origin header are not browsers (tests, scripts) and are allowed.
+Listens on 127.0.0.1 only. Any web page in the browser can still reach localhost (WebSockets
+have no CORS), so whatever can act on the boat must come from our own origins. No Origin
+header = not a browser (tests, scripts): allowed.
 """
 
 import asyncio
@@ -16,10 +15,11 @@ from typing import Any
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app import __version__
 from app import routes_store
+from app.geocode import GeocodeError, Geocoder
 from app.hub import Hub, UploadBusy
 from boat_link.sim import SimLink
 
@@ -52,13 +52,20 @@ class SimRangeIn(BaseModel):
     in_range: bool
 
 
+class SimSpeedIn(BaseModel):
+    time_factor: float = Field(ge=1, le=100)
+
+
 def create_app(
     hub: Hub,
     *,
     allowed_origins: set[str],
     frontend_dir: Path | None = None,
     routes_dir: Path | None = None,
+    geocoder: Geocoder | None = None,
 ) -> FastAPI:
+    places = geocoder or Geocoder()
+
     def own_pages_only(request: Request) -> None:
         """For endpoints that act on the boat: refuse requests made by other web pages."""
         origin = request.headers.get("origin")
@@ -121,6 +128,14 @@ def create_app(
         hub.log.info(f"route saved: {file}")
         return {"file": file}
 
+    @app.get("/api/geocode", dependencies=[Depends(own_pages_only)])
+    async def geocode(q: str = "") -> dict[str, Any]:
+        """Place search for the map (Nominatim, needs internet)."""
+        try:
+            return {"results": await places.search(q)}
+        except GeocodeError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from e
+
     @app.post("/api/sim/range", dependencies=[Depends(own_pages_only)])
     def sim_range(body: SimRangeIn) -> dict[str, Any]:
         """Simulator only: move the simulated boat into / out of Bluetooth range."""
@@ -129,6 +144,15 @@ def create_app(
         hub.log.info(f"simulator: boat {'in' if body.in_range else 'out of'} range (set by the user)")
         hub.link.set_in_range(body.in_range)
         return {"in_range": hub.link.in_range}
+
+    @app.post("/api/sim/speed", dependencies=[Depends(own_pages_only)])
+    def sim_speed(body: SimSpeedIn) -> dict[str, Any]:
+        """Simulator only: run simulated time faster (1× … 100×)."""
+        if not isinstance(hub.link, SimLink):
+            raise HTTPException(status_code=404, detail="not running the simulator")
+        hub.log.info(f"simulator: time x{body.time_factor:g} (set by the user)")
+        hub.link.boat.time_factor = body.time_factor
+        return {"time_factor": body.time_factor}
 
     @app.websocket("/ws")
     async def live(websocket: WebSocket) -> None:

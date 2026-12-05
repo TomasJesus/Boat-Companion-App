@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MAX_WAYPOINTS } from "../api/protocol";
 import { goodPlan, S } from "../test/fixtures";
 import { allPass, insideFence, runChecks, stepPasses } from "./checks";
 import { emptyPlan, edit } from "./model";
@@ -33,14 +34,14 @@ describe("route checks", () => {
   it("finds a geofence whose edges cross", () => {
     const plan = goodPlan();
     const [a, b, c, d] = [[54.909, 9.78], [54.913, 9.79], [54.913, 9.78], [54.909, 9.79]] as [number, number][];
-    expect(failing(edit.setFence(plan, [a, b, c, d]))).toContain("simple");
-    expect(insideFence(edit.setFence(plan, [a, b, c, d])).every((x) => x === null)).toBe(true);
+    expect(failing({ ...plan, fence: [a, b, c, d] })).toContain("simple");
+    expect(insideFence({ ...plan, fence: [a, b, c, d] }).every((x) => x === null)).toBe(true);
   });
 
   it("limits waypoints and fence corners", () => {
     const plan = goodPlan();
-    const many = { ...plan, wp: Array.from({ length: 51 }, (_, i) => [54.91 + i * 1e-5, 9.783] as [number, number]) };
+    const many = { ...plan, wp: Array.from({ length: MAX_WAYPOINTS + 1 }, (_, i) => [54.91 + i * 1e-5, 9.783] as [number, number]) };
     expect(failing(many)).toContain("wp-count");
-    expect(failing(edit.setFence(plan, plan.fence.slice(0, 2)))).toContain("corners");
+    expect(failing({ ...plan, fence: plan.fence.slice(0, 2) })).toContain("corners");
   });
 });
