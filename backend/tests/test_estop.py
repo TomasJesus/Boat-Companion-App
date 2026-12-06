@@ -7,7 +7,7 @@ import pytest
 import protocol as p
 from app.hub import ESTOP_CONFIRMED, ESTOP_IDLE, ESTOP_SENDING, ESTOP_UNREACHABLE, Hub
 
-from conftest import drain, log_lines, make_log, settle, square_route
+from conftest import drain, log_lines, make_log, session_ready, settle, square_route
 from test_hub import FlakyLink, wait_until
 
 
@@ -15,9 +15,14 @@ from test_hub import FlakyLink, wait_until
 async def running(hub):
     await hub.start()
     await wait_until(lambda: hub.link.connected)
-    await settle()
+    await session_ready(hub)
     yield hub
     await hub.stop()
+
+
+def estops(link) -> list[dict]:
+    """The E-stops a test link was asked to send (it also gets the session's hello)."""
+    return [m for m in (json.loads(line) for line in link.sent) if m["t"] == p.ESTOP]
 
 
 def estop_states(envelopes):
@@ -50,16 +55,16 @@ async def test_estop_is_resent_with_the_same_id_until_acknowledged(tmp_path):
     try:
         await wait_until(lambda: link.connected)
         cmd_id = hub.estop()
-        await wait_until(lambda: len(link.sent) >= 4)
-        assert {json.loads(line)["id"] for line in link.sent} == {cmd_id}
+        await wait_until(lambda: len(estops(link)) >= 4)
+        assert {m["id"] for m in estops(link)} == {cmd_id}
         assert hub.status()["estop"]["state"] == ESTOP_SENDING
 
         link._received_line(json.dumps({"t": "ack", "id": cmd_id, "cmd": "estop", "ok": True}))
         assert hub.status()["estop"]["state"] == ESTOP_CONFIRMED
-        sent = len(link.sent)
+        sent = len(estops(link))
         await settle()
         await wait_until(lambda: hub._estop_task.done())
-        assert len(link.sent) <= sent + 1  # at most one send already under way
+        assert len(estops(link)) <= sent + 1  # at most one send already under way
     finally:
         await hub.stop()
 
@@ -71,9 +76,9 @@ async def test_pressing_again_while_unconfirmed_reuses_the_id(tmp_path):
     try:
         await wait_until(lambda: link.connected)
         first = hub.estop()
-        await wait_until(lambda: len(link.sent) == 1)
+        await wait_until(lambda: len(estops(link)) == 1)
         assert hub.estop() == first
-        await wait_until(lambda: len(link.sent) == 2)  # sent again at once, not after 10 s
+        await wait_until(lambda: len(estops(link)) == 2)  # sent again at once, not after 10 s
     finally:
         await hub.stop()
 
@@ -103,7 +108,7 @@ async def test_a_link_drop_while_sending_shows_unreachable(tmp_path):
     try:
         await wait_until(lambda: link.connected)
         hub.estop()
-        await wait_until(lambda: len(link.sent) >= 1)
+        await wait_until(lambda: len(estops(link)) >= 1)
         link.drop()
         assert hub.status()["estop"]["state"] == ESTOP_UNREACHABLE
     finally:

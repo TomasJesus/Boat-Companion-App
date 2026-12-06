@@ -1,33 +1,35 @@
-"""The simulated boat.
+"""The simulated boat: what BoatLink + the boat code will do, for protocol v1 (docs/PROTOCOL.md).
 
-Lines in, lines out (TEMPORARY protocol "temp-1"), like the real boat over Bluetooth.
-Imitates behaviour (states, refusals, timing) with canned data; no real navigation (straight
-lines) and no bacteria detection.
+Lines in, lines out, like the real boat over Bluetooth. Imitates behaviour (sessions, the key,
+modes, refusals, timing) with canned data; no real navigation (straight lines) and no
+bacteria detection.
 
-Behaviour (docs/PROTOCOL.md section 4):
-- boots disarmed and idle, never moves while disarmed;
-- `arm` needs a stored route; `start` needs armed; a route can only be replaced when disarmed;
-- drives start -> waypoints -> end, then disarms itself (`mission_done`);
-- leaves the geofence -> stops and disarms (`fence`); that reaction is a guess at what the
-  real boat will do, which is the boat's own decision;
-- `estop` always works, from any state, and is idempotent;
-- keeps going when the link drops (the link decides what arrives, not the boat);
-- a command re-sent with the same id is answered again but not done twice;
-- the bacteria sensor (sim/sensor.py): sensor commands are refused on a mission, when the
-  boat takes a sample on its own every SAMPLE_EVERY_S; starting a mission stops a bench test,
-  an E-stop stops any sensor work;
-- the SD card (sim/runs.py): every mission is recorded from start until the boat stops, also
-  out of range; `runs` lists the runs, `run_get` sends one in chunks (paced, lost when the
-  link drops, like a radio).
+Behaviour (PROTOCOL.md sections 4–10):
+- a session starts with the app's `hello` (new challenge); until `auth` answers it, only the
+  unlocked commands work. E-stop always works;
+- boots idle / disarmed, never moves unless on a mission;
+- `arm` needs a route, the SD card, the sensor not busy and a GPS fix inside the geofence
+  (`no_fix_ok` skips the fix); `start` needs ready + SD; a route only while disarmed;
+- drives start -> waypoints -> end, then disarms itself (`mission_done`); stops on leaving the
+  geofence (`fence`); keeps going when the link drops;
+- a command re-sent with the same id and type is answered again but not done twice (the last
+  8 of the session);
+- telemetry every tick (0.5 s) and at once after a mode change.
+
+What the simulated *boat code* decides (the real boat code may decide differently):
+- GPS lost on a mission: it stops (`stopped`, "no GPS");
+- SD card fails on a mission: it heads straight for the end point (with a `note`);
+- it takes a sample every SAMPLE_EVERY_S on a mission and stands still while measuring.
 
 Simulator-only conveniences (a real boat does not do these):
-- when a route is stored while the boat is not on a mission, the boat is put at the route's
-  start point, as if the crew carried it there;
-- `time_factor` makes simulated time run faster than real time (also changed live from the
-  app). Telemetry `spd` is the speed in real time (cruise × factor), what you see on the map.
+- when a route is stored while not on a mission, the boat is put at the route's start point;
+- `time_factor` makes simulated time run faster. Telemetry `spd` is the speed in real time
+  (cruise × factor), what you see on the map;
+- `set_gps` / `set_sd` take the GPS fix / the SD card away (to test refusals).
 """
 
 import asyncio
+import random
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
@@ -38,7 +40,7 @@ from sim import geo
 from sim.runs import KEEP_RUNS, SimRun, run_id
 from sim.sensor import SimSensor
 
-FIRMWARE = "sim-2"
+FIRMWARE = "sim-3"
 BOARD = "sim"
 
 # Where the simulated boat floats at boot: near SDU Sønderborg. Any point works for the sim.
@@ -49,16 +51,14 @@ ARRIVED_WITHIN = 1.0  # metres: a waypoint counts as reached
 BATTERY_DRAIN_IDLE = 0.002  # percent per second
 BATTERY_DRAIN_MISSION = 0.02  # percent per second
 
-CHUNKS_PER_TICK = 100  # run download: ~20 kB per second, about what BLE manages
-STEP_S = 1.0  # simulated seconds per movement step (and per position record on the SD card)
-RECORDED = frozenset({p.EVENT}) | p.SENSOR_MESSAGES  # what goes on the SD card besides positions
-STOP_EVENTS = frozenset({p.EV_MISSION_DONE, p.EV_ESTOP, p.EV_FENCE, p.EV_DISARMED})
+TICK_S = 0.5  # telemetry period (real seconds)
+CHUNKS_PER_TICK = 30  # run download: ~18 kB per second, about what BLE manages
+STEP_S = 0.5  # simulated seconds per movement step (and per tel on the SD card)
+RECORDED = frozenset({p.EVENT, p.SRUN, p.SAMPLE})  # on the SD card besides telemetry
+STOP_EVENTS = frozenset({p.EV_MISSION_DONE, p.EV_ESTOP, p.EV_FENCE, p.EV_DISARMED, p.EV_STOPPED})
+ROUTE_MEMORY = 400_000  # bytes the simulated board has for a route (else too_big)
 
 SAMPLE_EVERY_S = 30.0  # on a mission the boat takes a sample this often (simulated seconds)
-
-# How many answered command ids to remember, so a re-sent command is answered again but not
-# done twice. More than a whole route upload; old ids are forgotten.
-REMEMBERED_IDS = 128
 
 # What a command handler returns: None (accepted) or the "why" of a refusal, plus the events
 # (what, text) to send after the ack.
@@ -74,27 +74,38 @@ class SimBoat:
         clock: Callable[[], float] = time.time,
         time_factor: float = 1.0,
         cruise_speed: float = CRUISE_SPEED,
+        key: str = p.KEY,
+        rng: random.Random | None = None,
     ) -> None:
         self.name = name
         self.time_factor = time_factor
         self.cruise_speed = cruise_speed
+        self.key = key
         self._clock = clock
+        self._rng = rng or random.Random()
         # Called with every line the boat sends (set by the link). The boat sends whether or
         # not anyone is listening, like a real radio: the link decides what arrives.
         self.on_line: Callable[[str], None] | None = None
 
-        # Boat state, as a real boat would boot: disarmed, idle, no route.
+        # Boat state, as a real boat starts up: disarmed, idle, no route.
+        self.boot = self._rng.randint(1, 65535)
+        self._boot_s = clock()
+        self.clock_kind = p.CLOCK_BOOT
         self.arm = p.ARM_DISARMED
         self.mode = p.MODE_IDLE
         self.lat, self.lon = position
+        self.gps = True  # the GPS has a fix
+        self.sd_ok = True
         self.heading = 0.0  # degrees, 0 = north
         self.speed = 0.0  # m/s
         self.battery = 100.0  # percent
         self.route: dict[str, Any] | None = None
         self.route_id: str | None = None
         self.next_wp = -1  # index into waypoints + [end]; -1 when not on a mission
+        self.smp = 0  # samples since the last start
+        self._update_clock()
 
-        self.sensor = SimSensor(self._send, lambda: (self.lat, self.lon), self._ms)
+        self.sensor = SimSensor(self._send, lambda: (self.lat, self.lon, self.gps), self._ms, self._rng)
         self._since_sample = 0.0
         self._held: list[dict[str, Any]] | None = None  # messages a command caused, sent after its ack
         self.runs: list[SimRun] = []  # the SD card, oldest first
@@ -102,37 +113,63 @@ class SimBoat:
         self._outbox: deque[dict[str, Any]] = deque()  # run chunks waiting to go out
 
         self._upload: dict[str, Any] | None = None  # a route upload in progress
-        self._answered: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        self._nonce: str | None = None  # the session's challenge (None: no session)
+        self.signed_in = False
+        self._answered: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
 
     # ---- link side ----
 
     def link_up(self) -> None:
-        """The app has connected: introduce ourselves (and the sensor)."""
-        self._send(self._hello())
-        self.sensor.hello()
+        """An app has connected. Nothing is sent until it says hello."""
+        self._end_session()
 
     def link_down(self) -> None:
-        """The app is gone. The boat carries on with whatever it was doing (a download stops)."""
-        self._outbox.clear()
+        """The app is gone. The boat carries on with whatever it was doing."""
+        self._end_session()
+
+    def _end_session(self) -> None:
+        self._nonce = None
+        self.signed_in = False
+        self._answered.clear()
+        self._upload = None  # an unfinished upload is dropped; the stored route stays
+        self._outbox.clear()  # a download stops
 
     def receive_line(self, line: str) -> None:
         """One line from the app (without its newline). Bad lines get an `error` answer."""
-        decoded = p.decode(line)
+        decoded = p.decode(line, limit=p.MAX_APP_LINE)
         if decoded.msg is None:
-            self._send({"t": p.ERROR, "why": decoded.problem, "text": line[:80]})
+            self._send({"t": p.ERROR, "why": decoded.problem, "text": line[:40]})
             return
         self._handle(decoded.msg)
 
+    # ---- simulator controls ----
+
+    def set_gps(self, fix: bool) -> None:
+        self.gps = fix
+        self._update_clock()
+
+    def set_sd(self, ok: bool) -> None:
+        if self.sd_ok and not ok:
+            self.sd_ok = False
+            if self._run is not None:  # the run stays unfinished on the card
+                self._run.fail()
+                self._run = None
+            self._event(p.EV_SD_ERROR, "card removed (simulated)")
+            if self.mode == p.MODE_MISSION and self.route is not None:
+                self.next_wp = len(self.route["wp"])  # the boat code's choice: go to the end
+                self._event(p.EV_NOTE, "no SD card: heading for the end point")
+        self.sd_ok = ok
+
     # ---- time ----
 
-    def tick(self, dt: float = 1.0) -> None:
+    def tick(self, dt: float = TICK_S) -> None:
         """`dt` seconds of real time have passed: move, then send telemetry."""
         self._advance(dt * self.time_factor)
         self._send(self.telemetry())
         for _ in range(min(CHUNKS_PER_TICK, len(self._outbox))):
             self._send(self._outbox.popleft())
 
-    async def run(self, period: float = 1.0) -> None:
+    async def run(self, period: float = TICK_S) -> None:
         """Run the boat until cancelled: one tick per period."""
         while True:
             self.tick(period)
@@ -156,8 +193,14 @@ class SimBoat:
         on_mission = self.mode == p.MODE_MISSION
         drain = BATTERY_DRAIN_MISSION if on_mission else BATTERY_DRAIN_IDLE
         self.battery = max(0.0, self.battery - drain * seconds)
+        self.speed = 0.0
         if not on_mission or self.route is None:
-            self.speed = 0.0
+            return
+        if not self.gps:  # the boat code's decision: no GPS, no driving
+            self._stop(p.MODE_STOPPED)
+            self._event(p.EV_STOPPED, "no GPS")
+            return
+        if self.sensor.busy:  # standing still while the sensor measures
             return
 
         targets = [*self.route["wp"], self.route["end"]]
@@ -173,13 +216,13 @@ class SimBoat:
             budget -= step
             if not geo.inside((self.lat, self.lon), self.route["fence"]):
                 self._stop(p.MODE_STOPPED)
-                self._event(p.EV_FENCE, "left the geofence: stopped")
+                self._event(p.EV_FENCE)
                 return
             if arrived or geo.distance((self.lat, self.lon), target) <= ARRIVED_WITHIN:
                 self.next_wp += 1
                 if self.next_wp == len(targets):
                     self._stop(p.MODE_IDLE)
-                    self._event(p.EV_MISSION_DONE, "reached the end point and disarmed")
+                    self._event(p.EV_MISSION_DONE)
                     return
             if step == 0:
                 break
@@ -192,51 +235,49 @@ class SimBoat:
         return {
             "t": p.TEL,
             "ms": self._ms(),
+            "clock": self.clock_kind,
             "arm": self.arm,
             "mode": self.mode,
             "lat": round(self.lat, 6),
             "lon": round(self.lon, 6),
-            "fix": True,
+            "fix": self.gps,
             "hdg": round(self.heading) % 360,
-            "spd": round(self.speed * (self.time_factor if real_time else 1), 2),
+            "spd": round(self.speed * (self.time_factor if real_time else 1), 1),
             "bat": round(self.battery),
             "route": self.route_id,
             "wp": self.next_wp,
+            "smp": self.smp,
+            "sd": self.sd_ok,
         }
 
     def _hello(self) -> dict[str, Any]:
-        return {"t": p.HELLO, "proto": p.PROTO, "fw": FIRMWARE, "board": BOARD, "boat": self.name}
+        return {"t": p.HELLO, "proto": p.PROTO, "fw": FIRMWARE, "board": BOARD, "boat": self.name,
+                "boot": self.boot, "up": round(self._clock() - self._boot_s), "nonce": self._nonce,
+                "key": bool(self.key)}
 
     def _handle(self, msg: dict[str, Any]) -> None:
         cmd = msg["t"]
         cmd_id = p.command_id(msg)
         if cmd_id is None:
-            self._send({"t": p.ACK, "id": None, "cmd": cmd, "ok": False, "why": p.WHY_BAD})
+            if cmd == p.ESTOP:  # always done, even without a usable id
+                self._do_estop()
+            self._send({"t": p.ERROR, "why": p.WHY_NO_ID, "text": p.encode(msg, limit=None)[:40]})
             return
 
-        # A re-sent command (same id): answer again, but do not do it twice.
-        if cmd_id in self._answered:
-            self._send(self._answered[cmd_id])
+        # A re-sent command (same id and type): answer again, but do not do it twice.
+        if (cmd_id, cmd) in self._answered:
+            self._send(self._answered[(cmd_id, cmd)])
             return
 
-        handler = {
-            p.HELLO: self._cmd_hello,
-            p.PING: self._cmd_ping,
-            p.ARM: self._cmd_arm,
-            p.START: self._cmd_start,
-            p.DISARM: self._cmd_disarm,
-            p.ESTOP: self._cmd_estop,
-            p.ROUTE_BEGIN: self._cmd_route_begin,
-            p.ROUTE_CHUNK: self._cmd_route_chunk,
-            p.ROUTE_END: self._cmd_route_end,
-            p.RUNS: self._cmd_runs,
-            p.RUN_GET: self._cmd_run_get,
-        }.get(cmd)
+        before = (self.arm, self.mode)
         self._held = []
         try:
-            if cmd in p.SENSOR_COMMANDS:
+            if self.key and not self.signed_in and cmd not in p.UNLOCKED_COMMANDS:
+                why, events = p.WHY_LOCKED, []
+            elif cmd in p.SENSOR_COMMANDS:
                 why, events = self._cmd_sensor(cmd, msg)
             else:
+                handler = self._handlers().get(cmd)
                 why, events = handler(msg) if handler else (p.WHY_UNKNOWN, [])
         finally:
             held, self._held = self._held, None
@@ -244,85 +285,144 @@ class SimBoat:
         ack: dict[str, Any] = {"t": p.ACK, "id": cmd_id, "cmd": cmd, "ok": why is None}
         if why is not None:
             ack["why"] = why
-        self._remember(cmd_id, ack)
+        self._remember((cmd_id, cmd), ack)
         self._send(ack)
         for m in held:
             self._send(m)
         for what, text in events:
             self._event(what, text)
+        if (self.arm, self.mode) != before:
+            self._send(self.telemetry())  # at once after every mode change
+
+    def _handlers(self) -> dict[str, Callable[[dict[str, Any]], CommandResult]]:
+        return {
+            p.HELLO: self._cmd_hello, p.AUTH: self._cmd_auth, p.PING: self._cmd_ping,
+            p.TIME: self._cmd_time, p.ARM: self._cmd_arm, p.START: self._cmd_start,
+            p.DISARM: self._cmd_disarm, p.ESTOP: self._cmd_estop,
+            p.ROUTE_BEGIN: self._cmd_route_begin, p.ROUTE_CHUNK: self._cmd_route_chunk,
+            p.ROUTE_END: self._cmd_route_end, p.RUNS: self._cmd_runs, p.RUN_GET: self._cmd_run_get,
+            p.RUN_STOP: self._cmd_run_stop,
+        }
 
     def _cmd_hello(self, _msg: dict[str, Any]) -> CommandResult:
+        self._end_session()  # a new session: new challenge, signed out, nothing remembered
+        self._nonce = f"{self._rng.getrandbits(64):016x}"
         self._send(self._hello())
+        self._send(self.telemetry())
+        self.sensor.hello()
+        return None, []
+
+    def _cmd_auth(self, msg: dict[str, Any]) -> CommandResult:
+        mac = msg.get("mac")
+        if not self.key:
+            self.signed_in = True
+            return None, []
+        if self._nonce is None or not isinstance(mac, str):
+            return p.WHY_BAD, []
+        if mac != p.auth_mac(self._nonce, self.key):
+            return p.WHY_BAD_KEY, []
+        self.signed_in = True
         return None, []
 
     def _cmd_ping(self, _msg: dict[str, Any]) -> CommandResult:
         return None, []
 
-    def _cmd_arm(self, _msg: dict[str, Any]) -> CommandResult:
+    def _cmd_time(self, msg: dict[str, Any]) -> CommandResult:
+        utc = msg.get("utc")
+        if not (isinstance(utc, int) and not isinstance(utc, bool) and utc > 0):
+            return p.WHY_BAD, []
+        if self.clock_kind != p.CLOCK_GPS:
+            self.clock_kind = p.CLOCK_APP  # the sim's clock is the PC's: nothing else to set
+        return None, []
+
+    def _cmd_arm(self, msg: dict[str, Any]) -> CommandResult:
         if self.arm == p.ARM_ARMED:
-            return None, []  # already armed: nothing to do
+            return None, []  # already armed: nothing changes
         if self.route is None:
             return p.WHY_NO_ROUTE, []
+        if not self.sd_ok:
+            return p.WHY_NO_SD, []
+        if self.sensor.busy:
+            return p.WHY_BUSY, []
+        if not self.gps and msg.get("no_fix_ok") is not True:
+            return p.WHY_NO_FIX, []
+        if self.gps and not geo.inside((self.lat, self.lon), self.route["fence"]):
+            return p.WHY_OUTSIDE_FENCE, []
         self.arm = p.ARM_ARMED
         self.mode = p.MODE_READY
-        return None, [(p.EV_ARMED, "")]
+        return None, [(p.EV_ARMED, "" if self.gps else "no GPS fix")]
 
     def _cmd_start(self, _msg: dict[str, Any]) -> CommandResult:
         if self.arm != p.ARM_ARMED:
             return p.WHY_NOT_ARMED, []
         if self.mode == p.MODE_MISSION:
             return None, []  # already running
-        self.sensor.abort()  # the boat's own sampling takes over
-        if self.route is not None:
-            ms = self._ms()
-            self._run = SimRun(run_id(ms, {r.id for r in self.runs}), ms, self.route_id, self.route)
-            self.runs = [*self.runs, self._run][-KEEP_RUNS:]
-            self._run.add(self.telemetry(real_time=False))  # where the mission starts
+        if not self.sd_ok:
+            return p.WHY_NO_SD, []
+        assert self.route is not None  # armed only with a route
+        ms = self._ms()
+        self._run = SimRun(run_id(ms, self.clock_kind, {r.id for r in self.runs}), ms, self.clock_kind,
+                           self.route_id, self.route, FIRMWARE, self.boot)
+        self.runs = [*self.runs, self._run][-KEEP_RUNS:]
+        self._run.add(self.telemetry(real_time=False))  # where the mission starts
         self.mode = p.MODE_MISSION
         self.next_wp = 0
+        self.smp = 0
         self._since_sample = 0.0
-        return None, [(p.EV_STARTED, f"route {self.route_id}")]
+        return None, [(p.EV_STARTED, self._run.id)]
 
     def _cmd_disarm(self, _msg: dict[str, Any]) -> CommandResult:
         if self.arm == p.ARM_DISARMED:
+            self.mode = p.MODE_IDLE  # from stopped: back to idle, no event
             return None, []
-        was_on_mission = self.mode == p.MODE_MISSION
         self._stop(p.MODE_IDLE)
-        return None, [(p.EV_DISARMED, "mission abandoned" if was_on_mission else "")]
+        return None, [(p.EV_DISARMED, "")]
 
     def _cmd_estop(self, _msg: dict[str, Any]) -> CommandResult:
-        if self.mode == p.MODE_STOPPED and self.arm == p.ARM_DISARMED:
-            return None, []  # already stopped: idempotent
+        return None, ([(p.EV_ESTOP, "")] if self._do_estop() else [])
+
+    def _do_estop(self) -> bool:
+        """Stop at once. False when already stopped (idempotent: no new event)."""
+        if self.mode == p.MODE_STOPPED:
+            return False
         self._stop(p.MODE_STOPPED)
-        self.sensor.abort()
-        return None, [(p.EV_ESTOP, "")]
+        self.sensor.stop()
+        return True
 
     def _cmd_runs(self, _msg: dict[str, Any]) -> CommandResult:
-        newest = [r.info() for r in reversed(self.runs[-p.MAX_RUNS_LISTED:])]
-        self._send({"t": p.RUNS, "runs": newest})
+        newest = [r.info() for r in reversed(self.runs[-p.RUNS_LISTED:])]
+        parts = [newest[i : i + p.RUNS_PER_MESSAGE] for i in range(0, len(newest), p.RUNS_PER_MESSAGE)] or [[]]
+        for i, part in enumerate(parts):
+            self._send({"t": p.RUNS, "part": i, "parts": len(parts), "runs": part})
         return None, []
 
     def _cmd_run_get(self, msg: dict[str, Any]) -> CommandResult:
+        if not self.sd_ok:
+            return p.WHY_NO_SD, []
         run = next((r for r in self.runs if r.id == msg.get("run")), None)
         if run is None:
             return p.WHY_NO_RUN, []
-        if not run.done:
-            return p.WHY_ON_MISSION, []  # still being recorded
-        text = run.text()
-        pieces = p.split_chunks(text)
+        if run is self._run:
+            return p.WHY_RECORDING, []
         start = msg.get("from", 0)
-        if not (isinstance(start, int) and not isinstance(start, bool) and 0 <= start <= len(pieces)):
+        if not (isinstance(start, int) and not isinstance(start, bool) and start >= 0):
             return p.WHY_BAD, []
+        text = run.text()
+        pieces = p.split_chunks(text, p.RUN_PIECE)
         # A new request replaces one that is still going out.
         self._outbox = deque({"t": p.RUN_CHUNK, "run": run.id, "i": i, "n": len(pieces), "d": pieces[i]}
                              for i in range(start, len(pieces)))
-        self._outbox.append({"t": p.RUN_END, "run": run.id, "n": len(pieces),
-                             "len": len(text.encode("utf-8")), "crc": p.crc32_hex(text)})
+        self._outbox.append({"t": p.RUN_END, "run": run.id, "n": len(pieces), "len": len(text), "crc": p.crc32_hex(text)})
+        return None, []
+
+    def _cmd_run_stop(self, _msg: dict[str, Any]) -> CommandResult:
+        self._outbox.clear()
         return None, []
 
     def _cmd_sensor(self, cmd: str, msg: dict[str, Any]) -> CommandResult:
-        why = self.sensor.command(cmd, msg, on_mission=self.mode == p.MODE_MISSION, armed=self.arm == p.ARM_ARMED)
-        return why, []
+        if self.arm == p.ARM_ARMED and cmd != p.S_GET:
+            return p.WHY_ARMED, []
+        return self.sensor.command(cmd, msg), []
 
     def _cmd_route_begin(self, msg: dict[str, Any]) -> CommandResult:
         if self.arm == p.ARM_ARMED:
@@ -330,21 +430,25 @@ class SimBoat:
         route_name, n, length, crc = msg.get("route"), msg.get("n"), msg.get("len"), msg.get("crc")
         if not (
             isinstance(route_name, str) and 0 < len(route_name) <= p.MAX_ROUTE_ID
-            and isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= p.MAX_CHUNKS
+            and isinstance(n, int) and not isinstance(n, bool) and n >= 1
             and isinstance(length, int) and not isinstance(length, bool)
-            and 0 < length <= n * p.CHUNK_SIZE
+            and 0 < length <= n * p.ROUTE_PIECE
             and isinstance(crc, str) and len(crc) == 8
             and all(c in "0123456789abcdef" for c in crc)
         ):
             return p.WHY_BAD, []
+        if length > ROUTE_MEMORY:
+            return p.WHY_TOO_BIG, []
         # A new upload replaces one in progress; the stored route is untouched until route_end.
         self._upload = {"route": route_name, "n": n, "len": length, "crc": crc, "pieces": {}}
         return None, []
 
     def _cmd_route_chunk(self, msg: dict[str, Any]) -> CommandResult:
+        if self.arm == p.ARM_ARMED:
+            return p.WHY_ARMED, []
         up = self._upload
         i, d = msg.get("i"), msg.get("d")
-        if up is None or not isinstance(d, str) or len(d) > p.CHUNK_SIZE:
+        if up is None or not isinstance(d, str) or len(d) > p.ROUTE_PIECE:
             return p.WHY_BAD, []
         if not (isinstance(i, int) and not isinstance(i, bool) and 0 <= i < up["n"]):
             return p.WHY_BAD, []
@@ -352,15 +456,15 @@ class SimBoat:
         return None, []
 
     def _cmd_route_end(self, _msg: dict[str, Any]) -> CommandResult:
+        if self.arm == p.ARM_ARMED:
+            return p.WHY_ARMED, []
         up, self._upload = self._upload, None  # one way or another, this upload is over
         if up is None:
             return p.WHY_BAD, []
-        if self.arm == p.ARM_ARMED:
-            return p.WHY_ARMED, []
         if len(up["pieces"]) != up["n"]:
             return p.WHY_INCOMPLETE, []
         text = "".join(up["pieces"][i] for i in range(up["n"]))
-        if len(text.encode("utf-8")) != up["len"] or p.crc32_hex(text) != up["crc"]:
+        if len(text) != up["len"] or p.crc32_hex(text) != up["crc"]:
             return p.WHY_CHECKSUM, []
         route = p.parse_route_text(text)
         if route is None:
@@ -375,8 +479,8 @@ class SimBoat:
         self.next_wp = -1
         if self.mode != p.MODE_MISSION:  # sim only: the crew puts the boat at the start
             self.lat, self.lon = route["start"]
-            self.heading = geo.bearing(route["start"], route["wp"][0])
-        return None, [(p.EV_ROUTE_STORED, f"route {self.route_id}, {len(route['wp'])} waypoints")]
+            self.heading = geo.bearing(route["start"], (route["wp"] or [route["end"]])[0])
+        return None, [(p.EV_ROUTE_STORED, self.route_id)]
 
     # ---- helpers ----
 
@@ -396,19 +500,27 @@ class SimBoat:
             self._run.close(msg["ms"], what)
             self._run = None
 
-    def _remember(self, cmd_id: int, ack: dict[str, Any]) -> None:
-        self._answered[cmd_id] = ack
-        while len(self._answered) > REMEMBERED_IDS:
+    def _remember(self, key: tuple[int, str], ack: dict[str, Any]) -> None:
+        self._answered[key] = ack
+        while len(self._answered) > p.REMEMBERED_ACKS:
             self._answered.popitem(last=False)
 
+    def _update_clock(self) -> None:
+        if self.gps:
+            self.clock_kind = p.CLOCK_GPS  # GPS time wins and stays known
+
     def _ms(self) -> int:
-        return int(self._clock() * 1000)
+        """Protocol time: UTC once known (the sim's clock is the PC's), else since start-up."""
+        now = self._clock()
+        return int((now if self.clock_kind != p.CLOCK_BOOT else now - self._boot_s) * 1000)
 
     def _send(self, msg: dict[str, Any]) -> None:
+        if msg["t"] == p.SAMPLE:
+            self.smp += 1
         if self._run is not None and msg["t"] in RECORDED:
             self._run.add(msg)  # the SD card gets it whether or not the radio does
         if self._held is not None:
             self._held.append(msg)
             return
         if self.on_line is not None:
-            self.on_line(p.encode(msg))
+            self.on_line(p.encode(msg, limit=p.MAX_BOAT_LINE))

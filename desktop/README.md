@@ -1,6 +1,37 @@
 # desktop/
 
-Packaging of the desktop executable (PyInstaller). It bundles the backend and the built
-frontend; starting it runs the backend and opens the app in the default browser.
+The desktop executable: one file, `BoatCompanion.exe` (PyInstaller, ~17 MB). It holds the
+backend, its Python packages and the built frontend. Double-click it: a console window opens
+(address, data folder, log file) and the app opens in the default browser. **Close the
+window to stop the app.**
 
-**Not set up yet.** Build steps go here once they exist.
+## Build (Windows)
+
+From this folder, with the backend's venv and Node.js installed:
+
+```
+..\backend\.venv\Scripts\python build.py
+```
+
+It builds the frontend (`npm run build`), then runs PyInstaller with `BoatCompanion.spec`.
+Result: `desktop\dist\BoatCompanion.exe` (`build\` and `dist\` are not committed).
+`--skip-frontend` reuses an existing `frontend\dist`.
+
+## Files
+
+- `launcher.py`: the entry point: `python -m app --sim --open` plus any options given.
+- `BoatCompanion.spec`: what goes into the bundle (backend, `frontend/dist`, uvicorn's
+  run-time imports).
+- `build.py`: frontend build + PyInstaller.
+
+## Behaviour
+
+- Only the **simulated boat** for now (the top bar says SIMULATED BOAT); the wired and
+  Bluetooth links come with M10 / M11.
+- Port 8765, or the next free one. Started a second time, it opens the running app in the
+  browser instead of starting another backend.
+- Data goes to `Documents\BoatCompanion\` as when run from source. Options work as on the
+  command line, e.g. `BoatCompanion.exe --data-dir D:\demo --sim-fast 20`.
+- The exe is not signed: Windows SmartScreen may warn on the first start ("More info" → "Run
+  anyway"), and some antivirus programs are wary of PyInstaller one-file programs.
+- It starts in a few seconds: a one-file exe unpacks itself to a temporary folder first.

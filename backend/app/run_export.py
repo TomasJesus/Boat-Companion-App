@@ -8,9 +8,9 @@ import json
 from typing import Any
 from xml.sax.saxutils import escape
 
-from app.run_data import Run
+from app.run_data import SAMPLE_FIELDS, Run
 
-TEL_COLUMNS = ["ms", "lat", "lon", "fix", "hdg", "spd", "bat", "arm", "mode", "wp"]
+TEL_COLUMNS = ["ms", "clock", "lat", "lon", "fix", "hdg", "spd", "bat", "arm", "mode", "wp", "smp", "sd"]
 EXPORTS = {  # kind -> (file name, media type)
     "geojson": ("{id}.geojson", "application/geo+json"),
     "gpx": ("{id}.gpx", "application/gpx+xml"),
@@ -47,8 +47,8 @@ def geojson(run_id: str, run: Run) -> str:
     for s in run.samples:
         if isinstance(s.get("lat"), (int, float)) and isinstance(s.get("lon"), (int, float)):
             feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [s["lon"], s["lat"]]},
-                          "properties": {"role": "sample", "test_seq": s.get("test_seq"), "time": iso(s.get("ms")),
-                                         "boat_says": s["state"], "label": s.get("label", ""), **(s.get("why") or {})}})
+                          "properties": {"role": "sample", "time": iso(s.get("ms")),
+                                         **{k: s.get(k) for k in SAMPLE_FIELDS if k not in ("lat", "lon")}}})
     return json.dumps({"type": "FeatureCollection", "properties": {"run": run_id, **run.stats()}, "features": feats}, ensure_ascii=False, indent=1)
 
 
@@ -59,7 +59,7 @@ def gpx(run_id: str, run: Run) -> str:
     for s in run.samples:
         if isinstance(s.get("lat"), (int, float)) and isinstance(s.get("lon"), (int, float)):
             out.append(f'  <wpt lat="{s["lat"]}" lon="{s["lon"]}"><time>{iso(s.get("ms"))}</time>'
-                       f'<name>#{s.get("test_seq")} {escape(s["state"])}</name><desc>{escape(str(s.get("label", "")))}</desc></wpt>')
+                       f'<name>#{s.get("n")} {escape(s["says"])}</name><desc>{escape(str(s.get("text", "")))}</desc></wpt>')
     points = [route.get("start"), *(route.get("wp") or []), route.get("end")]
     out.append(f"  <rte><name>{escape(run_id)} route</name>")
     out += [f'    <rtept lat="{q[0]}" lon="{q[1]}"/>' for q in points if q]
@@ -81,20 +81,12 @@ def telemetry_csv(run: Run) -> str:
 
 
 def samples_csv(run: Run) -> str:
-    """One row per final answer; every "why" field the boat sent gets a column (as text)."""
-    why_keys: list[str] = []
-    for s in run.samples:
-        for k in (s.get("why") or {}):
-            if k not in why_keys:
-                why_keys.append(k)
-    vote_keys = ["clear", "algae", "cyano", "near", "invalid"]
+    """One row per test result, the boat's fields unchanged."""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    w.writerow(["time_utc", "ms", "test_seq", "lat", "lon", "boat_says", "label", *why_keys, *(f"votes_{k}" for k in vote_keys)])
+    w.writerow(["time_utc", *SAMPLE_FIELDS])
     for s in run.samples:
-        why, votes = s.get("why") or {}, s.get("votes") or {}
-        w.writerow([iso(s.get("ms")), s.get("ms", ""), s.get("test_seq", ""), s.get("lat", ""), s.get("lon", ""),
-                    s["state"], s.get("label", ""), *(why.get(k, "") for k in why_keys), *(votes.get(k, "") for k in vote_keys)])
+        w.writerow([iso(s.get("ms")), *("" if s.get(k) is None else s.get(k) for k in SAMPLE_FIELDS)])
     return buf.getvalue()
 
 

@@ -4,7 +4,7 @@
 // moves, right-click opens a menu. Live view: the route on the boat, progress, boat, track.
 
 import L from "leaflet";
-import { ARM_ARMED, type LatLon } from "../../api/protocol";
+import { ARM_ARMED, telPos, type LatLon } from "../../api/protocol";
 import { insideFence } from "../../route/checks";
 import { edit, movePoint, pointAt, pointName, routeOnBoat, sameRef, sequence, sequenceRefs, type Plan, type PointRef } from "../../route/model";
 import { isLive } from "../../state/stale";
@@ -352,20 +352,21 @@ export class MissionMap {
     const tel = state.tel;
     const live = isLive(state, now);
 
-    if (tel && Number.isFinite(tel.lat) && Number.isFinite(tel.lon)) {
-      this.boat.setLatLng([tel.lat, tel.lon]);
+    const pos = telPos(tel);
+    if (tel && pos) {
+      this.boat.setLatLng(pos);
       if (!this.boatShown) {
         this.boat.addTo(this.map);
         this.boatShown = true;
         this.boatButton.classList.remove("leaflet-disabled");
       }
       const el = this.boat.getElement();
-      el?.querySelector(".rot")?.setAttribute("transform", `rotate(${Math.round(tel.hdg)})`);
+      el?.querySelector(".rot")?.setAttribute("transform", `rotate(${Math.round(tel.hdg ?? 0)})`);
       el?.querySelector(".hull")?.setAttribute("fill", !live || !tel.fix ? "#9AA6B2" : tel.arm === ARM_ARMED ? "#FFC933" : "#FFFFFF");
       if (el) el.title = `Boat${live ? "" : " (old position)"}${tel.fix ? "" : " – no GPS fix"}`;
       // Nothing planned yet: show where the boat is (once).
       const p = this.editor.plan;
-      if (!this.centredOnBoat && !p.start && !p.end && !p.wp.length) this.map.setView([tel.lat, tel.lon], 17);
+      if (!this.centredOnBoat && !p.start && !p.end && !p.wp.length) this.map.setView(pos, 17);
       this.centredOnBoat = true;
     }
 

@@ -1,7 +1,7 @@
-// The stored calibration's grid as the boat reports it: one cell per gain × duty step and LED,
-// coloured by the boat's status letter. The current settings are outlined.
+// The stored calibration's grid as the boat reports it: one cell per gain × LED power and LED,
+// coloured by the boat's status letter. The current settings (gain, test power) are outlined.
 
-import type { CalPoint, CalSummary, SensorState } from "../../api/protocol";
+import { GAINS, POWERS, type CalPoint, type CalSummary, type SensorState } from "../../api/protocol";
 import { calKey } from "../../state/sensor";
 import { h } from "../../ui/dom";
 
@@ -12,7 +12,7 @@ export class CalGrid {
   private key = "";
 
   update(cal: CalSummary | null, points: Record<string, CalPoint>, st: SensorState | null): void {
-    const key = JSON.stringify([cal?.blue, cal?.amber, st?.gain, st?.duty, Object.keys(points).length]);
+    const key = JSON.stringify([cal?.blue, cal?.amber, st?.gain, st?.pct, Object.keys(points).length]);
     if (key === this.key) return;
     this.key = key;
     if (!cal) {
@@ -26,20 +26,19 @@ export class CalGrid {
 
   private grid(led: "blue" | "amber", cal: CalSummary, points: Record<string, CalPoint>, st: SensorState | null): HTMLElement {
     const cells: HTMLElement[] = [h("span", { class: "corner" }, led.toUpperCase())];
-    for (const d of cal.duties) cells.push(h("span", { class: "head" }, String(d)));
-    const duty = st?.duty[led];
-    cal.gains.forEach((gain, gi) => {
+    for (const p of POWERS) cells.push(h("span", { class: "head" }, String(p)));
+    GAINS.forEach((gain, gi) => {
       cells.push(h("span", { class: "rowhead" }, gain));
       const row = cal[led][gi] ?? "";
-      cal.duties.forEach((d, di) => {
-        const letter = row[di] ?? "-";
-        // A duty between two steps uses both neighbours (the boat interpolates).
-        const current = st?.gain === gain && duty !== undefined && Math.abs(d - duty) < 10;
-        const pt = points[calKey(led, gain, d)];
-        const title = `${led} · ${gain} · ${d} %: ${STATUS[letter] ?? letter}` + (pt?.min_pct !== undefined ? ` (threshold ${pt.min_pct} %)` : "");
+      POWERS.forEach((p, pi) => {
+        const letter = row[pi] ?? "-";
+        // A power between two steps uses both neighbours (the boat interpolates).
+        const current = st?.gain === gi && Math.abs(p - st.pct) < 10;
+        const pt = points[calKey(led, gi, p)];
+        const title = `${led} · ${gain} · ${p} %: ${STATUS[letter] ?? letter}` + (typeof pt?.min === "number" ? ` (threshold ${pt.min} %)` : "");
         cells.push(h("span", { class: `cell c-${letter === "-" ? "none" : letter}${current ? " now" : ""}`, title }));
       });
     });
-    return h("div", { class: "calgrid", style: `grid-template-columns: 40px repeat(${cal.duties.length}, 1fr)` }, ...cells);
+    return h("div", { class: "calgrid", style: `grid-template-columns: 40px repeat(${POWERS.length}, 1fr)` }, ...cells);
   }
 }

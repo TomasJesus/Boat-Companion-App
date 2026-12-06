@@ -9,9 +9,11 @@
 - Run download: run_get, then the boat's chunks until run_end. Chunks go into the session log
   but not to the browsers (a "download" envelope reports progress). Complete only when every
   chunk arrived and length and CRC match; otherwise the chunks are kept for a resume.
-- The link is (re)connected automatically. Reconnecting never sends a command to the boat on
-  its own; the only thing re-sent after a reconnect is an E-stop the user already pressed and
+- Session (PROTOCOL.md section 4): on every connect the hub sends hello, answers the boat's
+  challenge with auth (the built-in key) and sends the PC's time. Nothing else is sent on its
+  own; the only command re-sent after a reconnect is an E-stop the user already pressed and
   the boat has not confirmed yet. Nothing is ever armed or started except by a user action.
+- The link is (re)connected automatically.
 
 Browser <-> backend messages ("envelopes", JSON objects with a "kind") are NOT the boat
 protocol; they carry it. Backend -> browser:
@@ -19,7 +21,7 @@ protocol; they carry it. Backend -> browser:
     status      snapshot on connect: link (+ since_ms), log file, sample label, last hello /
                 telemetry, E-stop, upload, sensor = [msg, …] (the latest sensor messages,
                 replayed by the page in order: state, calibration, samples, …),
-                boat_runs (the boat's last "runs" list), download
+                boat_runs (the boat's last list of runs), download, session
     rx          a boat message:      pc_ms, line (unchanged), msg
     bad_rx      an unusable line:    pc_ms, line, problem
     tx          a line sent:         pc_ms, line, msg
@@ -34,6 +36,9 @@ protocol; they carry it. Backend -> browser:
                 boat really holds)
     download    run download:        pc_ms, run, state, got, total, why
                 state: sending | complete | incomplete | refused | failed
+    session     session setup:       pc_ms, state, why
+                state: none (no link) | starting | ready | failed (why: no answer, key refused…)
+    boat_runs   the boat's run list: pc_ms, runs (all parts of the boat's "runs" answer)
     note        a user note:         pc_ms, text
     label       sample label set:    pc_ms, text
     cmd_sent    to the sender only:  ref (the browser's own reference), id, t
@@ -72,10 +77,12 @@ from boat_link import (
 )
 
 # Commands a browser may send directly. Route upload is done by the backend itself.
-BROWSER_COMMANDS = frozenset({p.HELLO, p.PING, p.ARM, p.START, p.DISARM, p.ESTOP, p.RUNS}) | p.SENSOR_COMMANDS
+# hello / auth / time belong to the session the hub opens itself.
+BROWSER_COMMANDS = frozenset({p.PING, p.ARM, p.START, p.DISARM, p.ESTOP, p.RUNS}) | p.SENSOR_COMMANDS
 DOWNLOAD_IDLE = 5.0  # seconds without a chunk: the download stops (resume later)
 DOWNLOAD_REPORT_EVERY = 25  # chunks between progress envelopes
-RECENT_SAMPLES = 50  # final detection results kept for a page that (re)connects
+RECENT_SAMPLES = 50  # final test results kept for a page that (re)connects
+SESSION_RETRY = 3.0  # seconds before trying the session setup again (no answer)
 
 ESTOP_RESEND = 0.5  # seconds between E-stop sends until the boat confirms
 ACK_TIMEOUT = 2.0  # seconds to wait for the ack of one upload command
@@ -152,14 +159,18 @@ class Hub:
         self._overflow_warned = False
         self._link_since_ms: int | None = None
         self._boat_runs: list[dict[str, Any]] | None = None
+        self._runs_parts: dict[int, list[dict[str, Any]]] = {}  # parts of a "runs" answer so far
+        self._session: dict[str, Any] = {"state": "none", "why": None}
+        self._session_task: asyncio.Task[None] | None = None
+        self._hello_wait: asyncio.Future[dict[str, Any]] | None = None
         self._download_lock = asyncio.Lock()
         self._dl: _Download | None = None
         self._last_download: dict[str, Any] | None = None
         # The latest sensor messages, for a page that (re)connects (status "sensor").
-        self._sensor_last: dict[str, dict[str, Any]] = {}  # by type: sensor, cal, reading, test
+        self._sensor_last: dict[str, dict[str, Any]] = {}  # by type: sensor, cal, reading
         self._calpts: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
-        self._samples: deque[dict[str, Any]] = deque(maxlen=RECENT_SAMPLES)  # final detects
-        self._sweep: list[dict[str, Any]] = []  # the current test's runs (test + detect)
+        self._samples: deque[dict[str, Any]] = deque(maxlen=RECENT_SAMPLES)  # final answers
+        self._sruns: list[dict[str, Any]] = []  # the current (or last) test's runs
 
         self._estop: dict[str, Any] = {"state": ESTOP_IDLE, "id": None, "attempts": 0, "since_ms": None}
         self._estop_wake = asyncio.Event()
@@ -183,14 +194,14 @@ class Hub:
         self._task = asyncio.create_task(self._keep_connected(), name="keep-connected")
 
     async def stop(self) -> None:
-        for task in (self._task, self._estop_task):
+        for task in (self._task, self._estop_task, self._session_task):
             if task is not None:
                 task.cancel()
                 try:
                     await task
                 except asyncio.CancelledError:
                     pass
-        self._task = self._estop_task = None
+        self._task = self._estop_task = self._session_task = None
         await self.link.shutdown()
         self.log.info("backend stopped")
         self.log.close()
@@ -256,12 +267,13 @@ class Hub:
             "sensor": self._sensor_replay(),
             "boat_runs": self._boat_runs,
             "download": self._last_download,
+            "session": dict(self._session),
         }
 
     def _sensor_replay(self) -> list[dict[str, Any]]:
         """The sensor picture in the order the page should apply it."""
-        msgs = [self._sensor_last[t] for t in (p.SENSOR, p.CAL, p.TEST) if t in self._sensor_last]
-        msgs += list(self._calpts.values()) + list(self._samples) + self._sweep
+        msgs = [self._sensor_last[t] for t in (p.SENSOR, p.CAL) if t in self._sensor_last]
+        msgs += list(self._calpts.values()) + list(self._samples) + self._sruns
         msgs += [self._sensor_last[p.READING]] if p.READING in self._sensor_last else []
         return msgs
 
@@ -345,6 +357,46 @@ class Hub:
         finally:
             self._ack_waiters.pop(msg["id"], None)
 
+    # ---- session (PROTOCOL.md section 4) ----
+
+    async def _open_session(self) -> None:
+        """hello, auth (when the boat has a key), time. Tried again while the boat does not
+        answer; a refused key or another protocol version is final for this connection."""
+        while self.link.connected:
+            self._set_session("starting")
+            try:
+                self._hello_wait = asyncio.get_running_loop().create_future()
+                await self._request(self._new_command(p.HELLO))
+                hello = await asyncio.wait_for(asyncio.shield(self._hello_wait), self.ack_timeout)
+                if hello.get("proto") != p.PROTO:
+                    self._set_session("failed", f"the boat speaks protocol {hello.get('proto')}, the app {p.PROTO}")
+                    return
+                if hello.get("key"):
+                    nonce = hello.get("nonce")
+                    if not isinstance(nonce, str):
+                        self._set_session("failed", "the boat sent no challenge")
+                        return
+                    ack = await self._request(self._new_command(p.AUTH, mac=p.auth_mac(nonce)))
+                    if not ack.get("ok"):
+                        self._set_session("failed", f"the boat refused our key ({ack.get('why')})")
+                        return
+                await self._request(self._new_command(p.TIME, utc=self._pc_ms()))
+                self._set_session("ready")
+                return
+            except (CommandError, TimeoutError) as e:
+                self._set_session("failed", str(e) or "no hello from the boat")
+            finally:
+                self._hello_wait = None
+            await asyncio.sleep(SESSION_RETRY)
+
+    def _set_session(self, state: str, why: str | None = None) -> None:
+        if self._session == {"state": state, "why": why}:
+            return
+        self._session = {"state": state, "why": why}
+        if state in ("ready", "failed"):
+            self.log.info(f"session: {state}" + (f" ({why})" if why else ""))
+        self._broadcast({"kind": "session", "pc_ms": self._pc_ms(), **self._session})
+
     # ---- E-stop ----
 
     def estop(self) -> int:
@@ -403,11 +455,10 @@ class Hub:
 
         async with self._upload_lock:
             text = p.route_text(route)
-            pieces = p.split_chunks(text)
+            pieces = p.split_chunks(text, p.ROUTE_PIECE)
             rid = p.route_id(text)
             messages = [
-                self._new_command(p.ROUTE_BEGIN, route=rid, n=len(pieces),
-                                  len=len(text.encode("utf-8")), crc=p.crc32_hex(text)),
+                self._new_command(p.ROUTE_BEGIN, route=rid, n=len(pieces), len=len(text), crc=p.crc32_hex(text)),
                 *(self._new_command(p.ROUTE_CHUNK, i=i, d=piece) for i, piece in enumerate(pieces)),
                 self._new_command(p.ROUTE_END),
             ]
@@ -470,6 +521,10 @@ class Hub:
                     try:
                         await asyncio.wait_for(dl.wake.wait(), self.download_idle)
                     except TimeoutError:
+                        try:  # the boat may still be sending: ask it to stop
+                            await self._transmit(self._new_command(p.RUN_STOP))
+                        except CommandError:
+                            pass
                         break
                 return self._finish_download(dl, runs_dir, None, None)
             finally:
@@ -483,7 +538,7 @@ class Hub:
         meta: dict[str, Any] | None = None
         if state is None and end and isinstance(n, int) and all(i in dl.chunks for i in range(n)):
             text = "".join(dl.chunks[i] for i in range(n))
-            if len(text.encode("utf-8")) == end.get("len") and p.crc32_hex(text) == end.get("crc"):
+            if len(text) == end.get("len") and p.crc32_hex(text) == end.get("crc"):
                 meta = runs_store.save_download(runs_dir, dl.run, text, n, end["crc"], boat)
                 state = "complete"
             else:
@@ -548,10 +603,15 @@ class Hub:
             self._link_since_ms = now
             self._broadcast({"kind": "link", "pc_ms": now, "connected": True, "text": event.description})
             self._estop_wake.set()  # a pending E-stop goes out at once
+            self._session_task = asyncio.create_task(self._open_session(), name="session")
         elif isinstance(event, LinkDisconnected):
             self.log.info(f"disconnected: {event.reason}")
             self._link_since_ms = None
             self._link_down.set()
+            if self._session_task is not None:
+                self._session_task.cancel()
+                self._session_task = None
+            self._set_session("none")
             for future in self._ack_waiters.values():
                 if not future.done():
                     future.set_exception(CommandError(f"link lost: {event.reason}"))
@@ -571,10 +631,12 @@ class Hub:
             self.log.warn(f"unknown message type from the boat: {t[:50]}")
         elif t == p.HELLO:
             self._last_hello = msg
+            if self._hello_wait is not None and not self._hello_wait.done():
+                self._hello_wait.set_result(msg)
         elif t in p.SENSOR_MESSAGES:
             self._keep_sensor(msg)
-        elif t == p.RUNS and isinstance(msg.get("runs"), list):
-            self._boat_runs = [r for r in msg["runs"] if isinstance(r, dict)]
+        elif t == p.RUNS:
+            self._on_runs(msg)
         elif t == p.RUN_END:
             self._on_run_chunk(msg)
         elif t == p.TEL:
@@ -594,22 +656,33 @@ class Hub:
                 self._set_estop(ESTOP_CONFIRMED)
                 self._estop_wake.set()
 
+    def _on_runs(self, msg: dict[str, Any]) -> None:
+        """One part of the boat's run list; the list is complete when every part came."""
+        part, parts, runs = msg.get("part"), msg.get("parts"), msg.get("runs")
+        if not (isinstance(part, int) and isinstance(parts, int) and 0 <= part < parts and isinstance(runs, list)):
+            self.log.warn(f"unusable runs message: {str(msg)[:120]}")
+            return
+        if part == 0:
+            self._runs_parts = {}
+        self._runs_parts[part] = [r for r in runs if isinstance(r, dict)]
+        if all(i in self._runs_parts for i in range(parts)):
+            self._boat_runs = [r for i in range(parts) for r in self._runs_parts[i]]
+            self._runs_parts = {}
+            self._broadcast({"kind": "boat_runs", "pc_ms": self._pc_ms(), "runs": self._boat_runs})
+
     def _keep_sensor(self, msg: dict[str, Any]) -> None:
         """Remember what a (re)connecting page needs to show the sensor."""
         t = msg["t"]
         if t == p.CALPT:
-            self._calpts[(msg.get("led"), msg.get("gain"), msg.get("duty"))] = msg
-        elif t == p.TEST and msg.get("kind") == "sample":
+            self._calpts[(msg.get("led"), msg.get("gain"), msg.get("pct"))] = msg
+        elif t == p.SRUN:
             if msg.get("run") == 1:
-                self._sweep = []
-            self._sweep.append(msg)
-        elif t == p.DETECT:
-            self._sweep.append(msg)
-            if msg.get("state") != "confirm":
-                self._samples.append(msg)
-        else:  # sensor state, cal summary, the latest reading, a calibration step
+                self._sruns = []
+            self._sruns = [*self._sruns, msg][-12:]  # a test has at most 9 runs
+        elif t == p.SAMPLE:
+            self._samples.append(msg)
+        else:  # sensor state, cal summary, the latest reading
             self._sensor_last[t] = msg
-        self._sweep = self._sweep[-2 * 20:]  # a sweep is at most a few dozen messages
 
     def _broadcast(self, envelope: Envelope) -> None:
         for queue in list(self._clients):

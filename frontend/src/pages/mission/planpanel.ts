@@ -2,7 +2,7 @@
 // Errors and refusals are shown inline; no pop-ups.
 
 import { api, type Connection, type RouteFileInfo } from "../../api/connection";
-import { CMD_ARM, MAX_WAYPOINTS, whyText } from "../../api/protocol";
+import { CMD_ARM, whyText } from "../../api/protocol";
 import { allPass, runChecks, stepPasses, type Check, type Step } from "../../route/checks";
 import { coverArea, MAX_PASSES, type CoverOptions } from "../../route/coverage";
 import { proposeFence } from "../../route/fence";
@@ -10,6 +10,11 @@ import { download, fromGeoJSON, toGeoJSON, toGPX } from "../../route/files";
 import { emptyPlan, matchesBoatRoute, routeLength, sequence, toUpload } from "../../route/model";
 import { armButton, uploadButton } from "../../state/rules";
 import type { AppState } from "../../state/store";
+import { NoFixBox } from "./nofix";
+
+// Cover-area patterns larger than this make the map editor slow. Not a protocol limit: the
+// boat takes any number of waypoints (PROTOCOL.md section 8).
+const COVER_MAX = 5000;
 import { h, setClass, setEnabled, setText } from "../../ui/dom";
 import { fmtDistance } from "../../ui/format";
 import { help } from "../../ui/help";
@@ -66,6 +71,7 @@ export class PlanPanel {
   private armBtn: HTMLButtonElement;
   private armMsg = h("div", { class: "msg-line" });
   private arming = false;
+  private noFix = new NoFixBox();
 
   constructor(private editor: Editor, private connection: Connection, private onSwitchView: () => void) {
     this.nameInput = h("input", { class: "input", maxlength: 60, "aria-label": "Route name" });
@@ -132,6 +138,7 @@ export class PlanPanel {
           h("div", { class: "row", style: "margin-top: 8px" }, this.uploadBtn),
           this.uploadMsg,
           h("div", { class: "grid2", style: "grid-template-columns: 1fr" }, this.armBtn),
+          this.noFix.el,
           this.armMsg)));
 
     editor.onChange(() => this.renderPlan());
@@ -252,9 +259,9 @@ export class PlanPanel {
     if (typeof o === "string") text = o;
     else {
       const c = coverArea(this.editor.plan.area, o);
-      ok = c.points.length > 0 && c.points.length <= MAX_WAYPOINTS;
+      ok = c.points.length > 0 && c.points.length <= COVER_MAX;
       text = `${c.lines} lines · ${c.points.length} WP · ${fmtDistance(routeLength(c.points))}`;
-      if (c.points.length > MAX_WAYPOINTS) text += ` (max ${MAX_WAYPOINTS}: wider spacing, fewer passes)`;
+      if (c.points.length > COVER_MAX) text += ` (too many for the editor, max ${COVER_MAX}: wider spacing)`;
       else if (!c.convex) text += " · area not convex: lines may leave it";
     }
     setText(this.coverInfo, text);
@@ -266,7 +273,7 @@ export class PlanPanel {
     const o = this.coverOptions();
     if (typeof o === "string") return;
     const c = coverArea(this.editor.plan.area, o);
-    if (!c.points.length || c.points.length > MAX_WAYPOINTS) return;
+    if (!c.points.length || c.points.length > COVER_MAX) return;
     this.editor.change({ ...this.editor.plan, wp: c.points });
     this.editor.setTool(null);
   }
@@ -306,6 +313,7 @@ export class PlanPanel {
     }
     const arm = armButton(state, now, matches);
     setEnabled(this.armBtn, arm.enabled && !this.arming, this.arming ? "waiting for the boat" : arm.reason);
+    this.noFix.render(state, now);
   }
 
   // ---------------------------------------------------------------- actions
@@ -331,8 +339,9 @@ export class PlanPanel {
     this.arming = true;
     message(this.armMsg, "");
     this.refresh();
-    const r = await this.connection.command(CMD_ARM);
+    const r = await this.connection.command(CMD_ARM, this.noFix.armArgs());
     this.arming = false;
+    this.noFix.answer(r.ok, r.why);
     // Success shows in the boat's own state (ARMED band, Live view); only problems are written.
     if (!r.ok) message(this.armMsg, (r.notSent ? "Not sent: " : "Arm refused: ") + whyText(r.why), "bad");
     this.refresh();

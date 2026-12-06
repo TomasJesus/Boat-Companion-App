@@ -9,7 +9,7 @@ import protocol as p
 from app.hub import UploadBusy
 from boat_link.sim import SimLink
 
-from conftest import drain, log_lines, settle, square_route
+from conftest import drain, log_lines, session_ready, settle, square_route
 from test_hub import wait_until
 
 
@@ -17,7 +17,7 @@ from test_hub import wait_until
 async def running(hub):
     await hub.start()
     await wait_until(lambda: hub.link.connected)
-    await settle()
+    await session_ready(hub)
     yield hub
     await hub.stop()
 
@@ -48,8 +48,10 @@ async def test_upload_ok(running):
     assert uploads[-1]["state"] == "ok"
     assert running.status()["upload"]["state"] == "ok"
 
-    tx = [json.loads(r[3])["t"] for r in log_lines(running.log) if r[2] == "TX"]
-    assert tx[0] == p.ROUTE_BEGIN and tx[-1] == p.ROUTE_END
+    tx = [json.loads(r[3]) for r in log_lines(running.log) if r[2] == "TX"]
+    tx = [m for m in tx if m["t"] not in (p.HELLO, p.AUTH, p.TIME)]
+    assert tx[0]["t"] == p.ROUTE_BEGIN and tx[-1]["t"] == p.ROUTE_END
+    assert all(len(m["d"]) <= p.ROUTE_PIECE for m in tx if m["t"] == p.ROUTE_CHUNK)
 
 
 async def test_upload_refused_while_armed(running):
@@ -67,11 +69,12 @@ async def test_upload_needs_a_connected_boat(hub):
     assert result["why"] == "the boat is not connected"
 
 
-@pytest.mark.parametrize("change", [{"wp": []}, {"fence": [[54.9, 9.7], [54.91, 9.7]]}, {"start": [99, 0]}])
+@pytest.mark.parametrize("change", [{"wp": "x"}, {"fence": [[54.9, 9.7], [54.91, 9.7]]}, {"start": [99, 0]}])
 async def test_malformed_routes_are_refused_before_sending(running, change):
+    before = sum(r[2] == "TX" for r in log_lines(running.log))
     with pytest.raises(ValueError):
         await running.upload_route({**square_route(), **change})
-    assert not any(r[2] == "TX" for r in log_lines(running.log))
+    assert sum(r[2] == "TX" for r in log_lines(running.log)) == before
 
 
 async def test_only_one_upload_at_a_time(running):
@@ -108,10 +111,11 @@ async def test_lost_acks_are_recovered_by_resending_the_same_id(tmp_path):
     await hub.start()
     try:
         await wait_until(lambda: link.connected)
+        await session_ready(hub)
         route = bigger_route()
         assert (await hub.upload_route(route))["ok"]
         assert link.boat.route_id == p.route_id(p.route_text(route))
-        tx = [json.loads(r[3]) for r in log_lines(hub.log) if r[2] == "TX"]
+        tx = [json.loads(r[3]) for r in log_lines(hub.log) if r[2] == "TX" and '"route_' in r[3]]
         ids = [m["id"] for m in tx]
         assert len(ids) == 2 * len(set(ids))  # every route command sent exactly twice
     finally:

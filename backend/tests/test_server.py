@@ -31,7 +31,7 @@ def receive_until(ws, condition, limit=20):
 def test_status(client):
     status = client.get("/api/status").json()
     assert status["link"]["kind"] == "sim"
-    assert status["proto"].startswith("temp-")
+    assert status["proto"] == 1
     assert status["log_file"].endswith(".txt")
 
 
@@ -49,9 +49,10 @@ def test_websocket_snapshot_then_command_round_trip(client, hub):
         got = receive_until(ws, lambda e: e["kind"] == "rx" and e["msg"]["t"] == "ack")
     kinds = [e["kind"] for e in got]
     assert "tx" in kinds and "cmd_sent" in kinds
-    assert got[-1]["msg"] == {"t": "ack", "id": 1, "cmd": "ping", "ok": True}
-    assert got[-1]["line"] == '{"t":"ack","id":1,"cmd":"ping","ok":true}'
-    assert ("TX", '{"t":"ping","id":1}') in [(r[2], r[3]) for r in log_lines(hub.log)]
+    n = next(e["id"] for e in got if e["kind"] == "cmd_sent")
+    assert got[-1]["msg"] == {"t": "ack", "id": n, "cmd": "ping", "ok": True}
+    assert got[-1]["line"] == f'{{"t":"ack","id":{n},"cmd":"ping","ok":true}}'
+    assert ("TX", f'{{"t":"ping","id":{n}}}') in [(r[2], r[3]) for r in log_lines(hub.log)]
 
 
 def test_websocket_reports_unusable_messages(client):

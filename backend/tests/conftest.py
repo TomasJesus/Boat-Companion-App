@@ -45,6 +45,15 @@ def square_route(ref=(54.9110, 9.7850)) -> dict:
     }
 
 
+async def session_ready(hub: Hub) -> None:
+    """Wait until the hub has opened its session with the boat (hello, auth, time)."""
+    for _ in range(200):
+        if hub.status()["session"]["state"] == "ready":
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError(f"no session: {hub.status()['session']}")
+
+
 async def settle() -> None:
     """Let callbacks scheduled with call_soon (lines 'arriving' from the sim boat) run."""
     for _ in range(5):

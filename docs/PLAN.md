@@ -4,7 +4,7 @@
 > here (structure, names, milestones) should change when real work shows a better way. When a
 > decision is made or changes, update this file so it stays the current picture, not a history.
 > Background on the wider boat project is in `docs/PROJECT.md`; the app ↔ boat contract is
-> `docs/PROTOCOL.md` (currently a **temporary, testing-only** protocol, see 4.1).
+> `docs/PROTOCOL.md` (protocol v1, agreed; the app still speaks the temporary one until M9, see 4.1).
 
 ## 1. Goal and scope
 
@@ -38,6 +38,8 @@ backend/
   app/
     __main__.py        command line: --sim, --data-dir, --port; starts uvicorn on 127.0.0.1
     paths.py           the data folder and its subfolders
+    launch.py          desktop start (--open): frontend in the bundle, port reuse, opens
+                       the browser once the backend answers (M8)
     session_log.py     the session log file
     hub.py             joins the boat link and the browser(s): logs every line, forwards
                        boat messages to the WebSocket, sends commands (sensor commands
@@ -115,7 +117,7 @@ unconfirmed sends it again at once. A confirmed E-stop shows "E-STOP CONFIRMED" 
 frontend/src/
   main.ts              shell: top bar, pages by URL hash (#mission …), status bar, 0.5 s tick
   styles.css           the look (PLAN.md 4.9): tokens, bevels, panels, buttons, E-STOP
-  api/                 protocol.ts (protocol names, TEMPORARY), envelopes.ts (browser <->
+  api/                 protocol.ts (protocol v1 names), envelopes.ts (browser <->
                        backend messages), connection.ts (the only module that talks to the
                        backend: WebSocket with auto-reconnect, commands + answers, REST),
                        runs.ts (stored run types)
@@ -214,13 +216,33 @@ they are never mistaken for real ones.
 
 ## 4. Decisions
 
-### 4.1 Protocol: temporary for now
+### 4.1 Protocol v1 (agreed 6 Dec 2026)
 
-The real protocol is agreed later, before any hardware link (M9). Until then
-`docs/PROTOCOL.md` holds a **temporary protocol, for testing with the simulator only**
-(`proto` = `"temp-1"`), clearly marked as such. All message names live in `backend/protocol.py`
-(and later one TypeScript module), so replacing it touches few places. When the real protocol
-is agreed, the temporary one is deleted, not extended.
+**We design the protocol** (no outside format to follow) **and the boat-side library**
+BoatLink that speaks it. A teammate puts BoatLink into the boat's navigation firmware, so it
+is as simple to use as BacteriaSensor (one header, `begin` / `update`, plain C) and calls
+BacteriaSensor directly. `docs/PROTOCOL.md` is v1 (`proto` = 1), agreed after three rounds of
+proposals. Its main decisions:
+
+- Nordic UART Service over BLE (USB serial for bench tests); one JSON line per message, ASCII,
+  at most 768 bytes boat → app and 256 bytes app → boat; routes and run files in chunks with
+  length and CRC-32.
+- The safety rules live in BoatLink, not in the boat code: the boat code drives only while
+  `boatlink_may_drive()`.
+- A shared key (`SPRO3G11D`, built in, never typed) with a challenge and answer; E-stop is never
+  locked. Weak by design (the key is in our source), stated in PROTOCOL.md section 4.
+- Arm needs a route, a working SD card and a GPS fix inside the geofence; "arm without GPS
+  fix" (a checkbox shown after a `no_fix` refusal) for indoor tests. No SD card, no mission.
+- The boat code decides where to sample (its turbidity sensor; nothing about why is sent),
+  what to do when GPS is lost and what to do when the SD card fails on a mission.
+- Telemetry every 0.5 s. E-stop does not wait for it: the boat acts on arrival and the `ack`
+  confirms it.
+- No waypoint or geofence limit (proof of concept): only the board's memory.
+- SD card: 3.3 V SPI module, the ESP32 core's `SD` library; run files and an index on the card.
+
+The app and the simulator speak v1 since M9; the temporary protocol `temp-1` is gone (it is
+in the git history). All message names live in `backend/protocol.py` and
+`frontend/src/api/protocol.ts`.
 
 ### 4.2 Route: start, end, waypoints, geofence
 
@@ -290,14 +312,14 @@ that fails the same checks (its own decision).
 
 - The boat **always sends all sensor data**: every reading, test result, detection result with
   its per-run details, calibration status and points. The app logs all of it.
-- The sensor messages reuse the bench protocol's shapes (PROTOCOL.md section 5); the boat's
-  `why` fields are shown as text, never interpreted. The only number the app picks out is
-  `chl_amber` as "signal" (the bench protocol names it the one signal that decides).
+- v1 sensor messages carry the BacteriaSensor library's structs (PROTOCOL.md section 9); the
+  app shows `says`, `text` and `reason`, never interprets them. The one number it picks out is
+  `cyano` (vs `cyano_min`) as "signal".
 - The Sensor page commands (LED test, single reading, test run, calibration, gain / test
   power) do not change *what* is sent. They make the boat **measure when asked** instead of
   deciding by itself when to measure. The resulting data arrives the same way as always.
-- Some sensor messages are large (bench `detect` lines are up to 1536 bytes), more than one BLE
-  packet. The real protocol must split long messages (section 9).
+- Every v1 sensor message fits one 768-byte line; BLE packets are joined by the receiver
+  (PROTOCOL.md section 2).
 
 ### 4.5 Run data format: JSON Lines
 
@@ -324,14 +346,20 @@ what such a map could look like; it is not a validated product.
   answer: cyanobacteria red, other algae green, clear blue, uncertain yellow. The "boat says"
   badges on the other pages use the same coloured dot next to the word.
 - **Heat map** (a toggle on the map, off by default, remembered): the boat's cyano signal
-  `chl_amber / chl_amber_min` (its own threshold = 1) spread between the samples by
-  inverse-distance weighting (power 2), fully drawn within 30 m of a sample, faded out to
-  80 m, cut to the run's geofence. Diverging colours: blue (no signal) → light grey (the
-  boat's threshold) → red (2× and more). Labelled on the map "visualisation, not measured";
-  the "?" says how it is made. Samples without these two values are left out.
-- Limits: few samples give a rough picture; IDW knows nothing about currents, depth or time
-  (a run's samples are minutes apart); the scale assumes the boat sends `chl_amber` and
-  `chl_amber_min` as the bench protocol does. Revisit with real runs.
+  `cyano / cyano_min` of each `sample` (its own threshold = 1) interpolated over the whole geofence by
+  simple kriging: a Gaussian covariance with ~45 m reach and a small nugget (smoothing), so
+  the surface passes near the samples and is smooth between them. Far from samples it settles
+  at the run's lower quartile (at most the threshold), so clear water is the background and
+  only places with signal stand out (no rings around clear samples). Colours: the Turbo
+  spectrum, blue (none) → green / yellow (around the boat's threshold) → red (2× and more),
+  no fading; drawn under the track and dots at 55 % opacity. Labelled on the map
+  "visualisation, not measured"; the "?" says how it is made. Samples without these two
+  values are left out; more than 400 samples are averaged into small squares first.
+- Limits: few samples give a rough picture; the fit knows nothing about currents, depth or
+  time (a run's samples are minutes apart); the 45 m reach is a guess, not fitted to data; the
+  scale assumes the boat's `cyano` and `cyano_min` (BacteriaSensor's signal and threshold, in
+  percent) are comparable across a run.
+  Revisit with real runs.
 
 ### 4.7 Wired test link (D1 mini)
 
@@ -422,8 +450,8 @@ export writes start, waypoints and end as a route.
 | M5 | Telemetry page: boat state tiles with age, out-of-range banner, link details, session log with filters, notes and sample label | no (done) |
 | M6 | Sensor page + canned sensor data in the simulator: LED test, single reading, test run with the boat's confirmation runs, calibration with progress and grid, gain / LED power, refusals inline; latest sample in Live and Telemetry | no (done) |
 | M7 | Runs page: download (sim), completeness check, review on map, SD import, export GeoJSON / GPX / CSV | no (done) |
-| M8 | Desktop executable | no |
-| M9 | Real protocol v1 agreed in `PROTOCOL.md`; temporary protocol removed; simulator updated | no |
+| M8 | Desktop executable | no (done) |
+| M9 | Protocol v1 (agreed in `PROTOCOL.md`) in the backend, frontend and simulator: key, `time`, arm without fix, `no_sd`, new sensor messages, no route limits; `temp-1` removed | no (done) |
 | M10 | Wired link: `boat_link/serial` + D1 mini stand-in firmware | D1 mini |
 | M11 | BLE: link library on the ESP32-S3 dev board, `boat_link/ble` | ESP32-S3 |
 | M12 | Stretch: bacteria map overlay | no (done, demonstration) |
@@ -459,6 +487,5 @@ The executable (M8) can move earlier if a demo needs it.
 
 ## 9. Open questions
 
-1. **Splitting long messages** (sensor `detect`, calibration grid) over BLE: part of protocol v1.
-2. **Which ESP32-S3 module** the new dev board has (printed on the metal shield, e.g.
+1. **Which ESP32-S3 module** the new dev board has (printed on the metal shield, e.g.
    `ESP32-S3-WROOM-1 N16R8`): sets the flash size / PSRAM in `platformio.ini`.

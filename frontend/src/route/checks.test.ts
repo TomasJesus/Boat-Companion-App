@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { MAX_WAYPOINTS } from "../api/protocol";
 import { goodPlan, S } from "../test/fixtures";
 import { allPass, insideFence, runChecks, stepPasses } from "./checks";
 import { emptyPlan, edit } from "./model";
@@ -38,10 +37,11 @@ describe("route checks", () => {
     expect(insideFence({ ...plan, fence: [a, b, c, d] }).every((x) => x === null)).toBe(true);
   });
 
-  it("limits waypoints and fence corners", () => {
+  it("needs a waypoint and 3 fence corners, but sets no upper limit (PROTOCOL.md 8)", () => {
     const plan = goodPlan();
-    const many = { ...plan, wp: Array.from({ length: MAX_WAYPOINTS + 1 }, (_, i) => [54.91 + i * 1e-5, 9.783] as [number, number]) };
-    expect(failing(many)).toContain("wp-count");
+    expect(failing({ ...plan, wp: [] })).toContain("wp-count");
+    const many = { ...plan, wp: Array.from({ length: 300 }, (_, i) => [54.91 + i * 1e-6, 9.783] as [number, number]) };
+    expect(failing(many)).not.toContain("wp-count");
     expect(failing({ ...plan, fence: plan.fence.slice(0, 2) })).toContain("corners");
   });
 });

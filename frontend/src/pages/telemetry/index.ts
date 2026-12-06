@@ -2,7 +2,7 @@
 // Every value keeps the last thing the boat sent, greyed with its age when no data comes.
 
 import type { Connection } from "../../api/connection";
-import { ARM_ARMED } from "../../api/protocol";
+import { ARM_ARMED, telPos } from "../../api/protocol";
 import { formatAge, isLive, telAge } from "../../state/stale";
 import type { AppState, Store } from "../../state/store";
 import { h, setClass, setEnabled, setText } from "../../ui/dom";
@@ -13,6 +13,17 @@ import { saysBadge } from "../../ui/says";
 import { Tile } from "../../ui/tile";
 import type { Page } from "../page";
 import { LogView } from "./logview";
+
+/** The app's session with the boat (PROTOCOL.md section 4): signed in or not. */
+function sessionText(st: AppState): string {
+  if (!st.linkConnected) return "--";
+  switch (st.session.state) {
+    case "ready": return st.hello?.key === false ? "open (no key)" : "signed in";
+    case "starting": return "signing in…";
+    case "failed": return "failed: " + (st.session.why ?? "no answer");
+    default: return "--";
+  }
+}
 
 function row(label: string, value: HTMLElement): HTMLElement {
   return h("div", { class: "kv" }, h("span", { class: "k" }, label), value);
@@ -33,6 +44,9 @@ export class TelemetryPage implements Page {
   private battery = new Tile("BATTERY", "%", "c-cyan");
   private position = new Tile("POSITION");
   private gps = new Tile("GPS");
+  private samples = new Tile("SAMPLES");
+  private sd = new Tile("SD CARD");
+  private clock = new Tile("CLOCK");
   private sample = new Tile("SAMPLE");
   private says = new Tile("BOAT SAYS");
   private signal = new Tile("SIGNAL", "%");
@@ -41,6 +55,7 @@ export class TelemetryPage implements Page {
   private boat = h("span");
   private firmware = h("span");
   private proto = h("span");
+  private session = h("span");
   private since = h("span");
   private counts = h("span");
   private logFile = h("span", { class: "file" });
@@ -69,14 +84,15 @@ export class TelemetryPage implements Page {
       oninput: () => this.renderNotes(), onkeydown: (e: Event) => { if ((e as KeyboardEvent).key === "Enter") this.setLabel(); } });
     this.labelBtn = h("button", { class: "btn", type: "button", onclick: () => this.setLabel() }, "Set label");
 
-    const tiles = [this.arm, this.mode, this.next, this.speed, this.heading, this.battery, this.position, this.gps];
+    const tiles = [this.arm, this.mode, this.next, this.samples, this.speed, this.heading, this.battery, this.gps, this.position, this.sd, this.clock];
+    this.position.el.classList.add("span2");
     const statePanel = h("section", { class: "panel" },
-      h("div", { class: "caption" }, h("h2", {}, "Boat state", help("As the boat reports it, about once a second. Grey with its age when no data came for 3 s.")),
+      h("div", { class: "caption" }, h("h2", {}, "Boat state", help("As the boat reports it, every 0.5 s. Grey with its age when no data came for 3 s. Samples: since the last start. Clock: where the boat's time comes from (GPS, the app, or time since start-up).")),
         h("div", { class: "right" }, this.staleTag)),
       h("div", { class: "body" },
         h("div", { class: "tiles4" }, ...tiles.map((t) => t.el)),
         h("fieldset", { class: "group" },
-          h("legend", {}, "Latest sample", help("The boat's newest final answer (Sensor page for the details). Signal: the boat's chl_amber value against its threshold.")),
+          h("legend", {}, "Latest sample", help("The boat's newest final answer (Sensor page for the details). Signal: the boat's cyanobacteria signal against its threshold.")),
           h("div", { class: "tiles3" }, this.sample.el, this.says.el, this.signal.el))));
     const logPanel = h("section", { class: "panel grow" },
       h("div", { class: "caption" }, h("h2", {}, "Session log", help("Every message to and from the boat, unchanged, as written to the log file (status bar). The newest 1000 lines are kept here.")),
@@ -86,7 +102,7 @@ export class TelemetryPage implements Page {
     const linkPanel = h("section", { class: "panel" },
       h("div", { class: "caption" }, h("h2", {}, "Link")),
       h("div", { class: "body kvs" },
-        row("Link", this.linkKind), row("Boat", this.boat), row("Firmware", this.firmware), row("Protocol", this.proto),
+        row("Link", this.linkKind), row("Boat", this.boat), row("Firmware", this.firmware), row("Protocol", this.proto), row("Session", this.session),
         row("Connected", this.since), row("Messages", this.counts), row("Log file", this.logFile)));
     const notePanel = h("section", { class: "panel" },
       h("div", { class: "caption" }, h("h2", {}, "Note", help("Notes go into the session log with the time, as evidence for the report. Never sent to the boat."))),
@@ -155,21 +171,27 @@ export class TelemetryPage implements Page {
     if (!tel || tel.wp < 0) this.next.set("--");
     else if (route && tel.wp >= route.wp.length) this.next.set("END");
     else this.next.set(`WP ${tel.wp + 1}`, "", total ? `/${total}` : "");
-    this.speed.set(tel ? tel.spd.toFixed(1) : "--");
-    this.heading.set(tel ? fmtHeading(tel.hdg) : "---");
-    this.battery.set(tel ? String(Math.round(tel.bat)) : "--");
-    this.position.set(tel ? `${tel.lat.toFixed(6)}` : "--", tel ? `${tel.lon.toFixed(6)} E` : "", tel ? "N" : "");
+    this.speed.set(typeof tel?.spd === "number" ? tel.spd.toFixed(1) : "--");
+    this.heading.set(typeof tel?.hdg === "number" ? fmtHeading(tel.hdg) : "---");
+    this.battery.set(typeof tel?.bat === "number" ? String(Math.round(tel.bat)) : "--");
+    const pos = telPos(tel);
+    this.position.set(pos ? pos[0].toFixed(6) : "--", pos ? `${pos[1].toFixed(6)} E` : tel ? "no position yet" : "", pos ? "N" : "");
     this.gps.set(tel ? (tel.fix ? "FIX" : "NO FIX") : "--");
     setClass(this.gps.value, "c-orange", !!tel && !tel.fix);
-    for (const t of [this.arm, this.mode, this.next, this.speed, this.heading, this.battery, this.gps]) t.stale(!!tel && !live, ageText);
+    this.samples.set(typeof tel?.smp === "number" ? String(tel.smp) : "--");
+    this.sd.set(tel?.sd === undefined ? "--" : tel.sd ? "OK" : "FAIL");
+    setClass(this.sd.value, "c-orange", tel?.sd === false);
+    this.clock.set(tel?.clock ? tel.clock.toUpperCase() : "--");
+    setClass(this.clock.value, "c-orange", tel?.clock === "boot");
+    for (const t of [this.arm, this.mode, this.next, this.samples, this.speed, this.heading, this.battery, this.gps, this.sd, this.clock]) t.stale(!!tel && !live, ageText);
     this.position.stale(!!tel && !live); // its sub line is the longitude
 
     // Latest sample (the boat's newest final answer)
     const smp = st.sensor.samples[0];
-    this.sample.set(smp ? `#${smp.test_seq}` : "--", smp ? fmtClock(smp.ms) : "no samples yet");
-    this.says.setNode(smp?.state ?? "", () => (smp ? saysBadge(smp.state) : document.createTextNode("--")), smp?.label ?? "");
-    const sig = smp?.why?.chl_amber;
-    const min = smp?.why?.chl_amber_min;
+    this.sample.set(smp ? `#${smp.n}` : "--", smp ? fmtClock(smp.ms) : "no samples yet");
+    this.says.setNode(smp?.says ?? "", () => (smp ? saysBadge(smp.says) : document.createTextNode("--")), smp?.text ?? "");
+    const sig = smp?.cyano;
+    const min = smp?.cyano_min;
     this.signal.set(typeof sig === "number" ? String(sig) : "--", typeof min === "number" ? `threshold ${min} %` : "");
 
     // Link
@@ -177,8 +199,10 @@ export class TelemetryPage implements Page {
     setText(this.boat, st.hello?.boat ?? "--");
     setText(this.firmware, st.hello ? `${st.hello.fw ?? "?"} · ${st.hello.board ?? "?"}` : "--");
     const boatProto = st.hello?.proto;
-    setText(this.proto, boatProto && boatProto !== st.proto ? `boat ${boatProto} ≠ app ${st.proto}` : (st.proto ?? "--"));
+    setText(this.proto, boatProto && boatProto !== st.proto ? `boat ${boatProto} ≠ app ${st.proto}` : String(st.proto));
     setClass(this.proto, "warn-text", !!boatProto && boatProto !== st.proto);
+    setText(this.session, sessionText(st));
+    setClass(this.session, "warn-text", st.session.state === "failed");
     setText(this.since, st.linkSincePcMs !== null ? `${fmtClock(st.linkSincePcMs)} · ${fmtDuration(now - st.linkSincePcMs)}` : "--");
     setText(this.counts, `RX ${st.rx} · TX ${st.tx} · bad ${st.bad}`);
     setText(this.logFile, st.logFile ? st.logFile.split(/[\\/]/).pop()! : "none");

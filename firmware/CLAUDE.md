@@ -23,7 +23,8 @@ Nothing here until the protocol is agreed (M9).
   COM port and talk to real hardware.
 
 ## Rules
-- docs/PROTOCOL.md is the contract. Nothing is built on it until it is agreed.
+- docs/PROTOCOL.md (v1, agreed) is the contract. The boat-side library BoatLink (section 12)
+  is written when the user asks.
 - Keep it readable for C programmers: plain C style, few C++ features, short comments on
   ESP-specific calls.
 - Board `#if`s in as few places as possible; the ESP8266 has no FPU and ~80 kB RAM.

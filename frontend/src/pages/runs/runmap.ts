@@ -21,7 +21,7 @@ const FIT_PATH = "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15";
 
 const STATES = ["cyano", "algae", "clear", "uncertain"];
 const HEAT_KEY = "boatcompanion.runs.heat";
-const HEAT_TIP = "A picture, not measurements: only the dots were measured. Between them the boat's cyano signal (chl_amber, as a share of its own threshold) is spread out by inverse-distance weighting, faded out " + `${HEAT.reach} m from the nearest sample and cut to the geofence. Few samples give a rough picture.`;
+const HEAT_TIP = "A picture, not measurements: only the dots were measured. The boat's cyano signal (its cyano signal as a share of its own threshold) is interpolated between the samples (simple kriging, " + `about ${HEAT.range} m reach) over the geofence. Far from samples it settles at the run's clear level. Few samples give a rough picture.`;
 
 function dot(state: string): HTMLElement {
   return h("span", { class: `mk-dot dot-${saysClass(state)}` });
@@ -41,13 +41,13 @@ function hasPos(smp: RunSample): smp is RunSample & { lat: number; lon: number }
 
 /** The tooltip: the boat's own values, as text. */
 function sampleTip(smp: RunSample): HTMLElement {
-  const signal = smp.why.chl_amber;
-  const min = smp.why.chl_amber_min;
+  const signal = smp.cyano;
+  const min = smp.cyano_min;
   return h("div", { class: "sample-tip" },
-    h("div", {}, h("b", {}, `#${smp.test_seq ?? "?"}`), " ", saysBadge(smp.state)),
-    smp.label ? h("div", {}, smp.label) : null,
+    h("div", {}, h("b", {}, `#${smp.n ?? "?"}`), " ", saysBadge(smp.says)),
+    smp.text ? h("div", {}, smp.text) : null,
     h("div", { class: "mono" }, `${smp.ms !== null ? fmtClock(smp.ms) : "?"} · ${smp.lat?.toFixed(6)}, ${smp.lon?.toFixed(6)}`),
-    typeof signal === "number" ? h("div", { class: "mono" }, `chl_amber ${signal} %${typeof min === "number" ? ` (threshold ${min} %)` : ""}`) : null);
+    typeof signal === "number" ? h("div", { class: "mono" }, `cyano ${signal} %${typeof min === "number" ? ` (threshold ${min} %)` : ""}`) : null);
 }
 
 export class RunMap {
@@ -145,7 +145,7 @@ export class RunMap {
     }
     this.samples = review.samples.map((smp, i) => {
       if (!hasPos(smp)) return null;
-      const m = L.marker([smp.lat, smp.lon], { icon: sampleIcon(smp.state, false), keyboard: false, zIndexOffset: 500, title: "" });
+      const m = L.marker([smp.lat, smp.lon], { icon: sampleIcon(smp.says, false), keyboard: false, zIndexOffset: 500, title: "" });
       m.bindTooltip(sampleTip(smp), { direction: "top", offset: [0, -8] });
       m.on("click", () => this.onSample(i));
       return m.addTo(this.layer);
@@ -159,12 +159,12 @@ export class RunMap {
   select(i: number, pan: boolean): void {
     const old = this.samples[this.selected];
     const smp = this.review?.samples[this.selected];
-    if (old && smp) old.setIcon(sampleIcon(smp.state, false));
+    if (old && smp) old.setIcon(sampleIcon(smp.says, false));
     this.selected = i;
     const m = this.samples[i];
     const now = this.review?.samples[i];
     if (!m || !now) return;
-    m.setIcon(sampleIcon(now.state, true));
+    m.setIcon(sampleIcon(now.says, true));
     if (pan) this.map.panTo(m.getLatLng());
     m.openTooltip();
   }
@@ -204,11 +204,11 @@ export class RunMap {
     const grid = heatGrid(points, r?.route?.fence ?? []);
     if (!grid) return;
     const bounds = L.latLngBounds([grid.south, grid.west], [grid.north, grid.east]);
-    this.heat = L.imageOverlay(paint(grid).toDataURL(), bounds, { pane: "heat", opacity: 0.6, interactive: false, className: "heat-img" }).addTo(this.map);
+    this.heat = L.imageOverlay(paint(grid).toDataURL(), bounds, { pane: "heat", opacity: 0.55, interactive: false, className: "heat-img" }).addTo(this.map);
   }
 
   private renderLegend(r: RunReview): void {
-    const counts = r.stats.by_state;
+    const counts = r.stats.by_says;
     const states = [...STATES.filter((st) => counts[st]), ...Object.keys(counts).filter((st) => !STATES.includes(st))];
     const noPos = r.samples.filter((smp) => !hasPos(smp)).length;
     const rows = [

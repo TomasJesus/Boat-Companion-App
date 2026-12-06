@@ -9,7 +9,7 @@ function meta(fields: Partial<RunMeta> = {}): RunMeta {
   return {
     id: "r1", source: "boat", complete: true, saved_ms: 0, chunks: [45, 45], len: 9000, crc: "aaaa0001", crc_ok: true, boat: null,
     lines: 80, bad_lines: 0, closed: true, route: "rt", start_ms: 1_000, end_ms: 61_000, duration_s: 60, distance_m: 300,
-    samples: 2, by_state: { clear: 2 }, battery: [97, 96], end_why: "mission_done", ...fields,
+    samples: 2, by_says: { clear: 2 }, battery: [97, 96], end_why: "mission_done", ...fields,
   };
 }
 

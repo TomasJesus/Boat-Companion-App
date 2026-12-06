@@ -23,12 +23,15 @@ def messages(events):
     return [e.msg for e in events if isinstance(e, LinkMessage)]
 
 
-async def test_connect_reports_connected_then_the_boat_says_hello(sim_link, events):
+async def test_connect_reports_connected_and_the_boat_answers_hello(sim_link, events):
     await sim_link.connect()
     await settle()
     assert sim_link.connected
     assert isinstance(events[0], LinkConnected)
-    assert messages(events)[0]["t"] == p.HELLO
+    assert messages(events) == []  # the boat waits for the app's hello
+    await sim_link.send({"t": p.HELLO, "id": 1})
+    await settle()
+    assert [m["t"] for m in messages(events)][:2] == [p.ACK, p.HELLO]
 
 
 async def test_answers_arrive_after_send_returns_like_over_a_wire(sim_link, events):

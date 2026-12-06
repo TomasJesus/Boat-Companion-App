@@ -6,14 +6,14 @@ from conftest import log_lines
 
 
 def new_log(folder, kind="sim"):
-    return SessionLog(folder, link_kind=kind, link_description="test boat", proto="temp-1")
+    return SessionLog(folder, link_kind=kind, link_description="test boat", proto="1")
 
 
 def test_header_names_the_link_and_marks_the_simulator(tmp_path):
     log = new_log(tmp_path)
     header = [line for line in log.path.read_text(encoding="utf-8").splitlines() if line.startswith("#")]
     assert any("link: sim (test boat)" in line and "SIMULATED" in line for line in header)
-    assert any("protocol temp-1" in line for line in header)
+    assert any("protocol 1" in line for line in header)
     assert re.fullmatch(r"log_\d{6}_\d{6}\.txt", log.path.name)
 
 

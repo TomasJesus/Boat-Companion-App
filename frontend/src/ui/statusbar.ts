@@ -41,12 +41,16 @@ export class StatusBar {
   render(now: number): void {
     const st = this.state;
     const appOk = st.socket === "open";
-    setClass(this.linkDot, "ok", appOk && st.linkConnected);
-    setClass(this.linkDot, "warn", !appOk || !st.linkConnected);
     let text: string;
     if (st.socket === "connecting") text = "Connecting to the app's backend…";
     else if (!appOk) text = "No connection to the app's backend (is it running?) – retrying";
     else text = `${st.linkConnected ? "Connected" : "Not connected"}: ${st.linkText || st.linkKind || "?"}`;
+    // The session (PROTOCOL.md section 4): commands other than E-STOP wait for it.
+    if (appOk && st.linkConnected && st.session.state === "starting") text += " · signing in…";
+    if (appOk && st.linkConnected && st.session.state === "failed") text += ` · NOT SIGNED IN (${st.session.why ?? "no answer"})`;
+    const linkOk = appOk && st.linkConnected && st.session.state !== "failed";
+    setClass(this.linkDot, "ok", linkOk);
+    setClass(this.linkDot, "warn", !linkOk);
     setText(this.linkText, text);
     setText(this.route, "On boat: " + (st.tel?.route ?? "no route"));
     setText(this.counts, `RX ${st.rx} · TX ${st.tx}` + (st.bad ? ` · BAD ${st.bad}` : ""));

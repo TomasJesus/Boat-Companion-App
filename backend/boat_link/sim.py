@@ -27,7 +27,7 @@ class SimLink(BoatLink):
         self,
         boat: SimBoat,
         *,
-        period: float = 1.0,
+        period: float = 0.5,
         dropouts: bool = False,
         rng: random.Random | None = None,
     ) -> None:
@@ -54,6 +54,8 @@ class SimLink(BoatLink):
                 "in_range": self._in_range,
                 "dropouts": self.dropouts,
                 "time_factor": self.boat.time_factor,
+                "gps": self.boat.gps,
+                "sd": self.boat.sd_ok,
             }
         }
 

@@ -10,7 +10,7 @@ export interface RunStats {
   duration_s: number | null;
   distance_m: number; // along the recorded track
   samples: number;
-  by_state: Record<string, number>; // the boat's answers, counted
+  by_says: Record<string, number>; // the boat's answers, counted
   battery: [number, number] | null; // first, last
   end_why: string | null; // the stop event in the close record
 }
@@ -33,14 +33,23 @@ export interface RunMeta extends RunStats {
   route: string | null;
 }
 
+/** A test result from a run file: the boat's "sample" record (PROTOCOL.md section 9). */
 export interface RunSample {
-  test_seq: number | null;
+  n: number | null;
   ms: number | null;
   lat: number | null;
   lon: number | null;
-  state: string; // the boat's answer
-  label: string;
-  why: Record<string, unknown>;
+  fix: boolean | null;
+  says: string; // the boat's answer: cyano | algae | clear | uncertain
+  text: string | null;
+  reason: string | null;
+  cyano: number | null; // signal, percent
+  cyano_min: number | null; // the boat's threshold
+  algae: number | null;
+  back: number | null;
+  runs: number | null;
+  runs_cyano: number | null;
+  dur: number | null;
 }
 
 export interface RunRoute {

@@ -4,19 +4,24 @@
 - Setup: `python -m venv .venv` then `.venv\Scripts\python -m pip install -r requirements.txt`.
 - Run with the simulated boat: `.venv\Scripts\python -m app --sim` (safe to run any time).
   Options: `--data-dir PATH` (default `Documents\BoatCompanion`), `--port N` (default 8765),
-  `--sim-fast N` (simulated time N× faster), `--sim-dropouts` (random out-of-range periods).
+  `--sim-fast N` (simulated time N× faster), `--sim-dropouts` (random out-of-range periods),
+  `--open` (desktop way: free port or reuse a running app, opens the browser; don't use it in
+  your own checks, it opens the user's browser).
   For your own checks always pass `--data-dir <scratchpad>` so no test logs land in Documents.
 - Real boat: not built yet (M11). It will use Bluetooth (scan / connect), so only when asked.
 - Wired D1 mini (testing): opens a COM port, so only when asked. Option names decided in M10.
 - Tests: `.venv\Scripts\python -m pytest` (simulator only, never real hardware).
 
 ## Layout (docs/PLAN.md section 2.1)
-- `protocol.py`: every protocol name, the line limit, encode / decode. TEMPORARY protocol
-  (`temp-1`, docs/PROTOCOL.md) until M9.
-- `app/`: `__main__.py` (command line, uvicorn on 127.0.0.1), `paths.py` (data folder),
+- `protocol.py`: protocol v1 (docs/PROTOCOL.md): every name, the line limits, encode /
+  decode, the session key (`auth_mac`), route text, CRC-32 and chunking.
+- `app/`: `__main__.py` (command line, uvicorn on 127.0.0.1), `launch.py` (desktop start:
+  bundled frontend, port choice, browser), `paths.py` (data folder),
   `session_log.py`, `hub.py` (link <-> log <-> browsers, command ids, auto-reconnect, E-stop
-  re-send, route upload; the browser envelope format is documented at its top), `server.py`
-  (FastAPI: `/api/status`, `/ws`, `POST /api/route/upload`, `POST /api/sim/range`, `POST /api/sim/speed`, saved
+  re-send, route upload, the session with the boat: `hello` → `auth` → `time`, retried while
+  the boat does not answer; the browser envelope format is documented at its top), `server.py`
+  (FastAPI: `/api/status`, `/ws`, `POST /api/route/upload`, `POST /api/sim/range`, `POST /api/sim/speed`,
+  `POST /api/sim/boat` (GPS fix / SD card on or off), saved
   routes `GET /api/routes`, `GET /api/routes/{file}`, `PUT /api/routes/{name}`, `GET /api/geocode?q=`, the built
   frontend from `frontend/dist`), `routes_store.py` (route GeoJSON files: safe file names,
   atomic save, list), `geocode.py` (place search via OSM Nominatim: max 1 request / s,
@@ -31,10 +36,12 @@
   `LinkDisconnected`, `LinkMessage`, `LinkBadLine`, `LinkError` to listeners).
   Implementations: `sim.py` (in-process, lines delivered on the next loop turn like a wire);
   later `serial` (pyserial, wired D1 mini, testing only, same size limits as BLE) and `ble`.
-- `sim/boat.py`: `SimBoat`, the simulated boat. Lines in, lines out: states, arm / start /
-  disarm / E-stop rules and refusals, route upload, drives straight legs, disarms at the end,
-  stops on a geofence breach, samples with the sensor on a mission. `sim/sensor.py`:
-  `SimSensor`, canned sensor data in the bench protocol's shapes (jobs follow sim time).
+- `sim/boat.py`: `SimBoat`, the simulated boat. Lines in, lines out: session (nonce, key,
+  remembered acks), states, arm / start / disarm / E-stop rules and refusals (incl. `no_fix`,
+  `no_sd`, arm without fix), route upload, drives straight legs, disarms at the end, stops on
+  a geofence breach or lost GPS, heads for the end without an SD card, stands still to sample.
+  `set_gps` / `set_sd` for tests. `sim/sensor.py`: `SimSensor`, canned sensor data in the v1
+  shapes (BacteriaSensor structs; jobs follow sim time).
   `sim/runs.py`: `SimRun`, the simulated SD card (every mission recorded, sent in chunks).
   `sim/geo.py`: flat-earth geometry. `SimLink.set_in_range()` and
   `POST /api/sim/range` take it out of range (PLAN.md 2.3).

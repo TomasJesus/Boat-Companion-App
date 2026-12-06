@@ -1,7 +1,7 @@
 // The app's picture of the boat, built only from what the backend forwards.
 // `reduce` is pure (state + envelope -> state); Store holds the state and notifies views.
 
-import type { BoatRoute, DownloadInfo, EstopInfo, Envelope, UploadInfo } from "../api/envelopes";
+import type { BoatRoute, DownloadInfo, EstopInfo, Envelope, SessionInfo, UploadInfo } from "../api/envelopes";
 import {
   ARM_ARMED,
   EV_DISARMED,
@@ -9,11 +9,13 @@ import {
   EV_FENCE,
   EV_MISSION_DONE,
   EV_STARTED,
+  EV_STOPPED,
   MODE_MISSION,
   MSG_EVENT,
   MSG_HELLO,
   isTelemetry,
   runsList,
+  telPos,
   type BoatRunInfo,
   type Hello,
   type LatLon,
@@ -37,9 +39,12 @@ export interface AppState {
   linkSincePcMs: number | null; // when the link last came up
   simInRange: boolean | null; // simulator only
   simTimeFactor: number | null; // simulator only: simulated time × this
+  simGps: boolean | null; // simulator only: the GPS has a fix
+  simSd: boolean | null; // simulator only: the SD card works
+  session: SessionInfo; // the backend's session with the boat (key, time)
   logFile: string | null;
   label: string; // the sample label in front of every log line
-  proto: string | null;
+  proto: number | null;
   hello: Hello | null;
   tel: Telemetry | null;
   telPcMs: number | null; // when the last telemetry arrived (backend clock, ms)
@@ -47,7 +52,7 @@ export interface AppState {
   upload: UploadInfo | null;
   boatRoute: BoatRoute | null;
   missionStartPcMs: number | null; // the boat's "started" event, if seen
-  missionEnd: { what: string; pcMs: number } | null; // how the boat last stopped; cleared when armed
+  missionEnd: { what: string; text: string; pcMs: number } | null; // how the boat last stopped; cleared when armed
   track: LatLon[]; // positions while on a mission (since the last start seen by this page)
   sensor: SensorData;
   boatRuns: BoatRunInfo[] | null; // the boat's last "runs" answer; null until asked
@@ -70,6 +75,9 @@ export function initialState(): AppState {
     linkSincePcMs: null,
     simInRange: null,
     simTimeFactor: null,
+    simGps: null,
+    simSd: null,
+    session: { state: "none", why: null },
     logFile: null,
     label: "unlabelled",
     proto: null,
@@ -99,7 +107,7 @@ function addLine(state: AppState, line: LogLine): LogLine[] {
 
 /** Events that end a mission. A plain disarm only counts while on a mission. */
 function isStop(what: unknown, state: AppState): boolean {
-  if (what === EV_MISSION_DONE || what === EV_ESTOP || what === EV_FENCE) return true;
+  if (what === EV_MISSION_DONE || what === EV_ESTOP || what === EV_FENCE || what === EV_STOPPED) return true;
   return what === EV_DISARMED && state.tel?.mode === MODE_MISSION;
 }
 
@@ -118,6 +126,9 @@ export function reduce(state: AppState, env: Envelope): AppState {
         sensor: (env.sensor ?? []).reduce(reduceSensor, emptySensor()),
         simInRange: env.link.sim ? env.link.sim.in_range : null,
         simTimeFactor: env.link.sim ? env.link.sim.time_factor ?? 1 : null,
+        simGps: env.link.sim?.gps ?? null,
+        simSd: env.link.sim?.sd ?? null,
+        session: env.session ?? { state: "none", why: null },
         logFile: env.log_file,
         proto: env.proto,
         hello: env.boat.hello,
@@ -126,7 +137,7 @@ export function reduce(state: AppState, env: Envelope): AppState {
         estop: env.estop,
         upload: env.upload,
         boatRoute: env.boat_route,
-        boatRuns: env.boat_runs ?? null,
+        boatRuns: env.boat_runs ? runsList(env.boat_runs) : null,
         download: env.download ?? null,
       };
     case "rx": {
@@ -140,25 +151,22 @@ export function reduce(state: AppState, env: Envelope): AppState {
         next.tel = msg;
         next.telPcMs = env.pc_ms;
         if (msg.arm === ARM_ARMED) next.missionEnd = null;
-        if (msg.mode === MODE_MISSION) {
+        const pos = telPos(msg);
+        if (msg.mode === MODE_MISSION && pos) {
           const last = next.track[next.track.length - 1];
-          if (!last || last[0] !== msg.lat || last[1] !== msg.lon) {
-            next.track = [...next.track, [msg.lat, msg.lon] as LatLon].slice(-MAX_TRACK);
-          }
+          if (!last || last[0] !== pos[0] || last[1] !== pos[1]) next.track = [...next.track, pos].slice(-MAX_TRACK);
         }
       } else if (msg.t === MSG_HELLO) {
         next.hello = msg as Hello;
       } else if (msg.t === MSG_EVENT && msg.what === EV_STARTED) {
         // A new mission: a new track, starting where the boat is now.
         next.missionStartPcMs = env.pc_ms;
-        next.track = state.tel ? [[state.tel.lat, state.tel.lon]] : [];
+        const pos = telPos(state.tel);
+        next.track = pos ? [pos] : [];
       } else if (msg.t === MSG_EVENT && isStop(msg.what, state)) {
-        next.missionEnd = { what: msg.what as string, pcMs: env.pc_ms };
+        next.missionEnd = { what: msg.what as string, text: typeof msg.text === "string" ? msg.text : "", pcMs: env.pc_ms };
       } else if (isSensorType(msg.t)) {
         next.sensor = reduceSensor(state.sensor, msg);
-      } else {
-        const runs = runsList(msg);
-        if (runs) next.boatRuns = runs;
       }
       return next;
     }
@@ -186,6 +194,10 @@ export function reduce(state: AppState, env: Envelope): AppState {
       return { ...state, upload: { route: env.route, state: env.state, done: env.done, total: env.total, why: env.why } };
     case "boat_route":
       return { ...state, boatRoute: env.route };
+    case "session":
+      return { ...state, session: { state: env.state, why: env.why } };
+    case "boat_runs":
+      return { ...state, boatRuns: runsList(env.runs) };
     case "download":
       return { ...state, download: { run: env.run, state: env.state, got: env.got, total: env.total, why: env.why } };
     default:

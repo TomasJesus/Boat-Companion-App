@@ -1,7 +1,7 @@
 // Checks a route must pass before export / upload (PLAN.md 4.3).
 // Geometry only: there is no land / water check.
 
-import { MAX_FENCE_CORNERS, MAX_WAYPOINTS, type LatLon } from "../api/protocol";
+import type { LatLon } from "../api/protocol";
 import { centroid, distance, insidePolygon, segmentsIntersect, toXY, type XY } from "./geo";
 import { sequence, sequenceLabels, type Plan } from "./model";
 
@@ -47,9 +47,8 @@ export function runChecks(plan: Plan): Check[] {
   add("ends", "ends", missing.length === 0, "Start and end are set", `Set the ${missing.join(" and ")} point`);
 
   // ---- route ----
-  add("wp-count", "route", plan.wp.length >= 1 && plan.wp.length <= MAX_WAYPOINTS,
-    `${plan.wp.length} waypoint${plan.wp.length === 1 ? "" : "s"} (max ${MAX_WAYPOINTS})`,
-    plan.wp.length === 0 ? "Add at least one waypoint" : `${plan.wp.length} waypoints (max ${MAX_WAYPOINTS})`);
+  add("wp-count", "route", plan.wp.length >= 1,
+    `${plan.wp.length} waypoint${plan.wp.length === 1 ? "" : "s"}`, "Add at least one waypoint");
 
   const seq = sequence(plan);
   const labels = sequenceLabels(plan);
@@ -61,8 +60,7 @@ export function runChecks(plan: Plan): Check[] {
 
   // ---- geofence ----
   const n = plan.fence.length;
-  add("corners", "fence", n >= 3 && n <= MAX_FENCE_CORNERS, `Geofence: ${n} corners`,
-    n < 3 ? "Geofence needs at least 3 corners" : `Geofence has ${n} corners (max ${MAX_FENCE_CORNERS})`);
+  add("corners", "fence", n >= 3, `Geofence: ${n} corners`, "Geofence needs at least 3 corners");
 
   const ref: LatLon = centroid([...seq, ...plan.fence]);
   const fence = plan.fence.map((p) => toXY(p, ref));

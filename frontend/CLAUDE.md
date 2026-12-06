@@ -10,7 +10,7 @@
 
 ## Layout (docs/PLAN.md 2.4)
 - `src/main.ts`: shell (top bar, pages by URL hash, status bar, 0.5 s tick).
-- `src/api/`: `protocol.ts` (every protocol name; TEMPORARY protocol until M9),
+- `src/api/`: `protocol.ts` (every protocol v1 name and message type, docs/PROTOCOL.md),
   `envelopes.ts` (browser <-> backend messages), `connection.ts` (the ONLY module that talks
   to the backend: WebSocket + REST), `runs.ts` (stored run types).
 - `src/state/`: `store.ts` (pure reducer), `sensor.ts` (sensor reducer), `stale.ts`,

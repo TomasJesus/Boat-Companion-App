@@ -1,4 +1,4 @@
-"""Reading a run file (JSON Lines, the boat's SD card format; PROTOCOL.md section 6).
+"""Reading a run file (JSON Lines, the boat's SD card format; PROTOCOL.md section 10.2).
 
 One parser for downloaded runs and SD imports. It only sorts the boat's records into what
 the Runs page draws (route, track, samples, events); it never judges sensor data. A damaged
@@ -13,6 +13,9 @@ from typing import Any
 import protocol as p
 
 EARTH_RADIUS = 6_371_000.0  # metres
+# The fields of a "sample" (PROTOCOL.md section 9) the Runs page and the exports use.
+SAMPLE_FIELDS = ("n", "ms", "lat", "lon", "fix", "says", "text", "reason", "cyano", "cyano_min",
+                 "algae", "back", "runs", "runs_cyano", "dur")
 
 
 def _point(v: Any) -> list[float] | None:
@@ -31,13 +34,14 @@ def distance(a: list[float], b: list[float]) -> float:
 class Run:
     header: dict[str, Any] | None = None
     wp: list[list[float]] = field(default_factory=list)
+    fence: list[list[float]] = field(default_factory=list)
     tel: list[dict[str, Any]] = field(default_factory=list)  # position records
     samples: list[dict[str, Any]] = field(default_factory=list)  # the boat's final answers
     events: list[dict[str, Any]] = field(default_factory=list)
     close: dict[str, Any] | None = None
     lines: int = 0  # usable lines before the close record
     bad_lines: int = 0
-    other: int = 0  # readings, tests, sensor states … (kept in the file, not drawn)
+    other: int = 0  # per-run sensor details … (kept in the file, not drawn)
 
     @property
     def closed(self) -> bool:
@@ -48,8 +52,7 @@ class Run:
         h = self.header
         if h is None:
             return None
-        fence = [q for q in (_point(x) for x in h.get("fence") or []) if q]
-        return {"id": h.get("route"), "start": _point(h.get("start")), "wp": self.wp, "end": _point(h.get("end")), "fence": fence}
+        return {"id": h.get("route"), "start": _point(h.get("start")), "wp": self.wp, "end": _point(h.get("end")), "fence": self.fence}
 
     def track(self) -> list[list[float]]:
         return [[t["lat"], t["lon"]] for t in self.tel]
@@ -61,12 +64,12 @@ class Run:
         bats = [t["bat"] for t in self.tel if isinstance(t.get("bat"), (int, float))]
         counts: dict[str, int] = {}
         for s in self.samples:
-            counts[s["state"]] = counts.get(s["state"], 0) + 1
+            counts[s["says"]] = counts.get(s["says"], 0) + 1
         return {
             "start_ms": start, "end_ms": end,
             "duration_s": round((end - start) / 1000) if isinstance(start, int) and isinstance(end, int) else None,
             "distance_m": round(sum(distance(a, b) for a, b in zip(track, track[1:]))),
-            "samples": len(self.samples), "by_state": counts,
+            "samples": len(self.samples), "by_says": counts,
             "battery": [bats[0], bats[-1]] if bats else None,
             "end_why": self.close.get("why") if self.close else None,
         }
@@ -77,7 +80,7 @@ def parse(text: str) -> Run:
     for raw in text.splitlines():
         if not raw.strip():
             continue
-        decoded = p.decode(raw)
+        decoded = p.decode(raw, limit=None)
         msg = decoded.msg
         if msg is None:
             run.bad_lines += 1
@@ -91,9 +94,11 @@ def parse(text: str) -> Run:
             run.header = msg
         elif t == p.RUN_WP:
             run.wp += [q for q in (_point(x) for x in msg.get("wp") or []) if q]
+        elif t == p.RUN_FENCE:
+            run.fence += [q for q in (_point(x) for x in msg.get("fence") or []) if q]
         elif t == p.TEL and _point([msg.get("lat"), msg.get("lon")]):
             run.tel.append(msg)
-        elif t == p.DETECT and msg.get("state") != "confirm" and isinstance(msg.get("state"), str):
+        elif t == p.SAMPLE and isinstance(msg.get("says"), str):
             run.samples.append(msg)
         elif t == p.EVENT:
             run.events.append(msg)
@@ -107,11 +112,7 @@ def review(run: Run) -> dict[str, Any]:
     return {
         "route": run.route(),
         "track": run.track(),
-        "samples": [
-            {"test_seq": s.get("test_seq"), "ms": s.get("ms"), "lat": s.get("lat"), "lon": s.get("lon"),
-             "state": s["state"], "label": s.get("label", ""), "why": s.get("why") or {}}
-            for s in run.samples
-        ],
+        "samples": [{k: s.get(k) for k in SAMPLE_FIELDS} for s in run.samples],
         "events": [{"ms": e.get("ms"), "what": e.get("what"), "text": e.get("text", "")} for e in run.events],
         "stats": run.stats(),
         "lines": run.lines, "bad_lines": run.bad_lines, "closed": run.closed,

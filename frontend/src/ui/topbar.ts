@@ -108,7 +108,7 @@ export class TopBar {
     setText(this.arm.value, tel ? tel.arm.toUpperCase() : "--");
     setClass(this.arm.el, "armed", armed);
     setText(this.mode.value, tel ? tel.mode.toUpperCase() : "--");
-    setText(this.batt.value, tel ? `${Math.round(tel.bat)} %` : "--");
+    setText(this.batt.value, typeof tel?.bat === "number" ? `${Math.round(tel.bat)} %` : "--");
     for (const c of [this.arm, this.mode, this.batt]) setClass(c.el, "stale", !live);
 
     const label = estopLabel(state.estop, state.socket === "open", state.linkConnected, now);

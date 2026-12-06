@@ -101,7 +101,7 @@ describe("store", () => {
   it("remembers how the mission ended until the boat is armed again", () => {
     const ev = (pc: number, what: string) => ({ kind: "rx" as const, pc_ms: pc, line: "", msg: { t: "event", ms: pc, what } });
     let s = apply(initialState(), rxTel(1, { arm: "armed", mode: "mission" }), ev(2, "estop"));
-    expect(s.missionEnd).toEqual({ what: "estop", pcMs: 2 });
+    expect(s.missionEnd).toEqual({ what: "estop", text: "", pcMs: 2 });
     s = apply(s, rxTel(3, { arm: "armed", mode: "ready" }));
     expect(s.missionEnd).toBeNull();
     // a plain disarm only counts while on a mission
@@ -110,8 +110,8 @@ describe("store", () => {
   });
 
   it("routes sensor messages, notes and labels", () => {
-    let s = apply(initialState(), { kind: "rx", pc_ms: 1, line: "", msg: { t: "detect", ms: 1, test_seq: 4, state: "clear", label: "No cyanobacteria" } });
-    expect(s.sensor.samples[0].test_seq).toBe(4);
+    let s = apply(initialState(), { kind: "rx", pc_ms: 1, line: "", msg: { t: "sample", ms: 1, n: 4, lat: null, lon: null, says: "clear", text: "No cyanobacteria", reason: "" } });
+    expect(s.sensor.samples[0].n).toBe(4);
     s = apply(s, { kind: "note", pc_ms: 2, text: "hello" }, { kind: "label", pc_ms: 3, text: "site 3" });
     expect(s.label).toBe("site 3");
     expect(s.messages.slice(-2).map((m) => m.kind)).toEqual(["NOTE", "LABEL"]);
@@ -119,7 +119,7 @@ describe("store", () => {
 
   it("keeps the boat's runs list and the download progress", () => {
     const runs = [{ id: "r1", ms: 1, end_ms: 2, lines: 5, len: 300, crc: "abcd1234", done: true }, { bad: true }];
-    let s = apply(initialState(), { kind: "rx", pc_ms: 1, line: "", msg: { t: "runs", runs } });
+    let s = apply(initialState(), { kind: "boat_runs", pc_ms: 1, runs: runs as never });
     expect(s.boatRuns?.map((r) => r.id)).toEqual(["r1"]); // the unusable entry is left out
     s = apply(s, { kind: "download", pc_ms: 2, run: "r1", state: "sending", got: 25, total: 40, why: null });
     expect(s.download).toEqual({ run: "r1", state: "sending", got: 25, total: 40, why: null });

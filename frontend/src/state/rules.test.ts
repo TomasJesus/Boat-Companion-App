@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { EstopInfo } from "../api/envelopes";
 import type { Telemetry } from "../api/protocol";
 import { tel } from "../test/fixtures";
-import { ESTOP_CONFIRMED_SHOW_MS, downloadButton, runsListButton, sensorButtons, armButton, disarmButton, estopLabel, initialView, missionOutcome, startButton, uploadButton, viewAfter } from "./rules";
+import { ESTOP_CONFIRMED_SHOW_MS, NO_FIX_OPTION_MS, noFixOption, downloadButton, runsListButton, sensorButtons, armButton, disarmButton, estopLabel, initialView, missionOutcome, startButton, uploadButton, viewAfter } from "./rules";
 import { emptySensor, reduceSensor } from "./sensor";
 import { initialState, type AppState } from "./store";
 
 const NOW = 100_000;
 
 function boat(fields: Partial<Telemetry> = {}, extra: Partial<AppState> = {}): AppState {
-  return { ...initialState(), socket: "open", linkConnected: true, tel: tel(fields), telPcMs: NOW - 500, ...extra };
+  return { ...initialState(), socket: "open", linkConnected: true, session: { state: "ready", why: null }, tel: tel(fields), telPcMs: NOW - 500, ...extra };
 }
 
 describe("upload button", () => {
@@ -35,9 +35,26 @@ describe("arm button", () => {
     expect(armButton(boat({ route: "r1" }, { socket: "closed" }), NOW, true).enabled).toBe(false);
   });
 
+  it("needs a signed-in session and a working SD card", () => {
+    expect(armButton(boat({ route: "r1" }, { session: { state: "starting", why: null } }), NOW, true).reason).toMatch(/signing in/);
+    expect(armButton(boat({ route: "r1" }, { session: { state: "failed", why: "bad_key" } }), NOW, true).reason).toMatch(/bad_key/);
+    expect(armButton(boat({ route: "r1", sd: false }), NOW, true).reason).toMatch(/SD card/);
+    expect(startButton(boat({ arm: "armed", mode: "ready", sd: false }), NOW).enabled).toBe(false);
+  });
+
   it("waits for a pending E-STOP", () => {
     const estop: EstopInfo = { state: "sending", id: 1, attempts: 1, since_ms: null };
     expect(armButton(boat({ route: "r1" }, { estop }), NOW, true).reason).toMatch(/E-STOP/);
+  });
+});
+
+describe("arm without GPS fix", () => {
+  it("is offered only after a no_fix refusal, while disarmed and connected, for 30 s", () => {
+    expect(noFixOption(boat(), NOW, null)).toBe(false);
+    expect(noFixOption(boat(), NOW, NOW - 1000)).toBe(true);
+    expect(noFixOption(boat(), NOW, NOW - NO_FIX_OPTION_MS - 1)).toBe(false);
+    expect(noFixOption(boat({ arm: "armed" }), NOW, NOW - 1000)).toBe(false);
+    expect(noFixOption(boat({}, { linkConnected: false }), NOW, NOW - 1000)).toBe(false);
   });
 });
 
@@ -99,11 +116,13 @@ describe("E-STOP label", () => {
 
 describe("mission outcome", () => {
   it("shows how the boat stopped, until it is armed again", () => {
-    const end = (what: string) => ({ missionEnd: { what, pcMs: NOW } });
+    const end = (what: string, text = "") => ({ missionEnd: { what, text, pcMs: NOW } });
     expect(missionOutcome(boat({ mode: "idle" }, end("mission_done")))).toMatchObject({ title: "MISSION COMPLETE", look: "good" });
     expect(missionOutcome(boat({ mode: "stopped" }, end("estop")))).toMatchObject({ title: "STOPPED BY E-STOP", look: "bad" });
     expect(missionOutcome(boat({ mode: "stopped" }, end("fence")))?.title).toMatch(/GEOFENCE/);
     expect(missionOutcome(boat({ mode: "idle" }, end("disarmed")))).toMatchObject({ look: "warn" });
+    expect(missionOutcome(boat({ mode: "stopped" }, end("stopped", "no GPS")))).toMatchObject({ title: "STOPPED BY THE BOAT", look: "bad" });
+    expect(missionOutcome(boat({ mode: "stopped" }, end("stopped", "no GPS")))?.sub).toContain("no GPS");
     expect(missionOutcome(boat({ arm: "armed", mode: "ready" }, end("estop")))).toBeNull();
   });
 
@@ -114,26 +133,26 @@ describe("mission outcome", () => {
 });
 
 describe("sensor buttons", () => {
-  const sensor = (fields = {}) => reduceSensor(emptySensor(), { t: "sensor", led: "off", duty: { blue: 60, amber: 40 }, busy: false, calibrating: false, cal: true, cal_match: true, gain: "64x", fs: 18000, sensor_ok: true, ...fields });
+  const sensor = (fields = {}) => reduceSensor(emptySensor(), { t: "sensor", found: true, busy: false, testing: false, calibrating: false, cal_pct: 0, cal_stored: true, cal_ok: true, led: "off", led_pct: 0, gain: 7, pct: 50, fs: 18000, ...fields });
 
   it("follow the sensor state the boat reports", () => {
     const idle = sensorButtons(boat({}, { sensor: sensor() }), NOW);
     expect(idle.test.enabled && idle.led.enabled && idle.cal.enabled).toBe(true);
-    expect(idle.abort.enabled).toBe(false);
+    expect(idle.stop.enabled).toBe(false);
     const busy = sensorButtons(boat({}, { sensor: sensor({ busy: true, calibrating: true }) }), NOW);
     expect(busy.test.reason).toMatch(/calibration/);
-    expect(busy.abort.enabled).toBe(true);
+    expect(busy.stop.enabled).toBe(true);
   });
 
   it("are off on a mission (the boat samples on its own) and without a link", () => {
     const mission = sensorButtons(boat({ arm: "armed", mode: "mission" }, { sensor: sensor() }), NOW);
-    expect(mission.led.enabled || mission.test.enabled || mission.abort.enabled).toBe(false);
+    expect(mission.led.enabled || mission.test.enabled || mission.stop.enabled).toBe(false);
     expect(mission.get.enabled).toBe(true);
     expect(sensorButtons(boat({}, { sensor: sensor(), linkConnected: false }), NOW).get.enabled).toBe(false);
   });
 
   it("need a working sensor to measure", () => {
-    const broken = sensorButtons(boat({}, { sensor: sensor({ sensor_ok: false }) }), NOW);
+    const broken = sensorButtons(boat({}, { sensor: sensor({ found: false }) }), NOW);
     expect(broken.read.reason).toMatch(/not working/);
     expect(broken.led.enabled).toBe(true);
   });

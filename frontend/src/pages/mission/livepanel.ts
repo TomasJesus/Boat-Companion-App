@@ -2,7 +2,7 @@
 // Values are the boat's; greyed out when older than 3 s.
 
 import type { Connection } from "../../api/connection";
-import { type LatLon, ARM_ARMED, CMD_ARM, CMD_DISARM, MODE_MISSION, whyText } from "../../api/protocol";
+import { type LatLon, ARM_ARMED, CMD_ARM, CMD_DISARM, MODE_MISSION, telPos, whyText } from "../../api/protocol";
 import { bearing, distance } from "../../route/geo";
 import { matchesBoatRoute, routeOnBoat } from "../../route/model";
 import { armButton, disarmButton, missionOutcome, startButton } from "../../state/rules";
@@ -13,6 +13,7 @@ import { fmtClock, fmtDistance, fmtDuration, fmtHeading } from "../../ui/format"
 import { help } from "../../ui/help";
 import { saysBadge } from "../../ui/says";
 import type { Editor } from "./editor";
+import { NoFixBox } from "./nofix";
 
 export interface StartDetails {
   name: string;
@@ -86,6 +87,8 @@ export class LivePanel {
   private battery = readout("BATTERY", "%", "c-cyan");
   private time = readout("MISSION TIME");
   private fix = readout("GPS");
+  private sd = readout("SD CARD");
+  private noFix = new NoFixBox();
   private position = h("div", { class: "note mono" });
   private armBtn: HTMLButtonElement;
   private startBtn: HTMLButtonElement;
@@ -103,7 +106,7 @@ export class LivePanel {
     this.armBtn = h("button", { class: "btn big arm", type: "button", onclick: () => void this.send(CMD_ARM, "Arm") }, "ARM");
     this.startBtn = h("button", { class: "btn big go", type: "button", onclick: () => this.openStart() }, "START…");
     this.disarmBtn = h("button", { class: "btn big stop", type: "button", onclick: () => void this.send(CMD_DISARM, "Disarm") }, "DISARM");
-    for (const r of [this.speed, this.toWp, this.battery, this.time, this.fix]) r.el.classList.add("small");
+    for (const r of [this.speed, this.toWp, this.battery, this.time, this.fix, this.sd]) r.el.classList.add("small");
 
     this.el = h("section", { class: "panel" },
       h("div", { class: "caption" }, h("h2", {}, "Live"),
@@ -116,10 +119,11 @@ export class LivePanel {
           h("div", { style: "display: flex; flex-direction: column; gap: 6px" },
             h("span", { class: "label" }, "HEADING"), this.headingBig, this.bearingText, this.position)),
         h("div", { class: "grid2" }, this.speed.el, this.toWp.el, this.battery.el, this.time.el),
-        this.fix.el,
+        h("div", { class: "grid2" }, this.fix.el, this.sd.el),
         h("fieldset", { class: "group" },
-          h("legend", {}, "Boat", help("ARM: one click (route must be on the boat). START asks once, then the boat drives the route on its own, also out of Bluetooth range. DISARM stops it at once. E-STOP (top right) works on every page.")),
+          h("legend", {}, "Boat", help("ARM: one click (route must be on the boat, SD card working, GPS fix inside the geofence). START asks once, then the boat drives the route on its own, also out of Bluetooth range. DISARM stops it at once. E-STOP (top right) works on every page.")),
           h("div", { class: "grid3" }, this.armBtn, this.startBtn, this.disarmBtn),
+          this.noFix.el,
           this.cmdMsg),
         simSpeed,
         h("fieldset", { class: "group" },
@@ -141,7 +145,7 @@ export class LivePanel {
 
     // Arm band
     setText(this.armText, tel ? tel.arm.toUpperCase() : "NO DATA");
-    setText(this.modeText, tel ? tel.mode.toUpperCase() : "");
+    setText(this.modeText, tel ? tel.mode.toUpperCase() + (armed && !tel.fix ? " · NO GPS FIX" : "") : "");
     setClass(this.band, "armed", armed);
     setClass(this.band, "stale", !live);
     const total = route ? route.wp.length + 1 : 0; // waypoints + end
@@ -166,28 +170,32 @@ export class LivePanel {
     // Heading, target
     const target = route && tel && tel.wp >= 0 ? (tel.wp < route.wp.length ? route.wp[tel.wp] : route.end) : null;
     const targetName = route && tel && tel.wp >= 0 ? (tel.wp < route.wp.length ? `WP ${tel.wp + 1}` : "END") : "";
-    const here = tel ? ([tel.lat, tel.lon] as [number, number]) : null;
+    const here = telPos(tel);
     const toTarget = here && target ? bearing(here, target) : null;
-    this.compass.update(tel ? tel.hdg : null, toTarget, !live);
-    setText(this.headingBig, tel ? `${fmtHeading(tel.hdg)}°` : "---°");
+    const hdg = tel?.hdg ?? null;
+    this.compass.update(hdg, toTarget, !live);
+    setText(this.headingBig, hdg !== null ? `${fmtHeading(hdg)}°` : "---°");
     this.headingBig.style.color = live ? "" : "var(--dim)";
     setText(this.bearingText, toTarget === null ? "" : `${targetName} at ${fmtHeading(toTarget)}°`);
     setText(this.position, here ? `${here[0].toFixed(6)}, ${here[1].toFixed(6)}` : "");
 
     // Readouts
-    setText(this.speed.value, tel ? tel.spd.toFixed(1) : "--");
+    setText(this.speed.value, typeof tel?.spd === "number" ? tel.spd.toFixed(1) : "--");
     setText(this.toWp.label, targetName ? `TO ${targetName}` : "TO WP");
     setText(this.toWp.value, here && target ? fmtDistance(distance(here, target)) : "--");
-    setText(this.battery.value, tel ? String(Math.round(tel.bat)) : "--");
+    setText(this.battery.value, typeof tel?.bat === "number" ? String(Math.round(tel.bat)) : "--");
     setText(this.time.value, state.missionStartPcMs !== null && tel?.mode === MODE_MISSION ? fmtDuration(now - state.missionStartPcMs) : "--:--");
     setText(this.fix.value, tel ? (tel.fix ? "FIX" : "NO FIX") : "--");
     this.fix.value.className = `value ${tel && !tel.fix ? "c-orange" : "c-green"}`;
-    for (const r of [this.speed, this.toWp, this.battery, this.time, this.fix]) setClass(r.el, "stale", !live);
+    setText(this.sd.value, tel?.sd === undefined ? "--" : tel.sd ? "OK" : "FAULT");
+    this.sd.value.className = `value ${tel?.sd === false ? "c-orange" : "c-green"}`;
+    for (const r of [this.speed, this.toWp, this.battery, this.time, this.fix, this.sd]) setClass(r.el, "stale", !live);
 
     // Buttons. In the Live view Arm needs the route the backend put on the boat (any plan).
     const routeKnown = !!tel?.route && state.boatRoute?.id === tel.route;
     const a = armButton(state, now, routeKnown);
     setEnabled(this.armBtn, a.enabled && !this.busy, a.reason);
+    this.noFix.render(state, now);
     const st = startButton(state, now);
     setEnabled(this.startBtn, st.enabled, st.reason);
     const d = disarmButton(state);
@@ -195,11 +203,11 @@ export class LivePanel {
 
     // Latest sample: the boat's newest final answer
     const smp = state.sensor.samples[0];
-    const sk = smp ? `${smp.test_seq}|${smp.ms}` : "";
+    const sk = smp ? `${smp.n}|${smp.ms}` : "";
     if (sk !== this.sampleKey) {
       this.sampleKey = sk;
       this.sample.replaceChildren(...(smp
-        ? [saysBadge(smp.state), h("span", { class: "note" }, smp.label), h("span", { class: "note mono right" }, `#${smp.test_seq} · ${fmtClock(smp.ms)}`)]
+        ? [saysBadge(smp.says), h("span", { class: "note" }, smp.text), h("span", { class: "note mono right" }, `#${smp.n} · ${fmtClock(smp.ms)}`)]
         : [h("span", { class: "note" }, "–")]));
     }
 
@@ -217,8 +225,9 @@ export class LivePanel {
   private async send(cmd: typeof CMD_ARM | typeof CMD_DISARM, what: string): Promise<void> {
     if (cmd === CMD_ARM) this.busy = true;
     this.showResult("");
-    const r = await this.connection.command(cmd);
+    const r = await this.connection.command(cmd, cmd === CMD_ARM ? this.noFix.armArgs() : undefined);
     this.busy = false;
+    if (cmd === CMD_ARM) this.noFix.answer(r.ok, r.why);
     if (!r.ok) this.showResult((r.notSent ? `${what} not sent: ` : `${what} refused: `) + whyText(r.why), true);
   }
 

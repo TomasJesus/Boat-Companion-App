@@ -329,13 +329,13 @@ export class RunsPage implements Page {
     const ended = kv("Ended", endText(st.end_why));
 
     this.samplesBody.replaceChildren(...(r.samples.length ? r.samples.map((smp, i) => h("tr", { onclick: () => this.selectSample(i, true) },
-      h("td", { class: "mono" }, `#${smp.test_seq ?? "?"}`),
+      h("td", { class: "mono" }, `#${smp.n ?? "?"}`),
       h("td", { class: "mono" }, smp.ms !== null ? fmtClock(smp.ms) : "?"),
-      h("td", {}, saysBadge(smp.state)),
-      h("td", {}, smp.label))) : [h("tr", {}, h("td", { colspan: 4, class: "note" }, "No samples in this run"))]));
+      h("td", {}, saysBadge(smp.says)),
+      h("td", {}, smp.text ?? ""))) : [h("tr", {}, h("td", { colspan: 4, class: "note" }, "No samples in this run"))]));
     const sampleList = h("fieldset", { class: "group" }, h("legend", {}, "Samples", help("The boat's final answers in this run. Click one to find it on the map.")),
       h("div", { class: "listview", style: "max-height: 200px" }, h("table", {},
-        h("thead", {}, h("tr", {}, ...["#", "Time", "Boat says", "Label"].map((t) => h("th", {}, t)))), this.samplesBody)));
+        h("thead", {}, h("tr", {}, ...["#", "Time", "Boat says", "Text"].map((t) => h("th", {}, t)))), this.samplesBody)));
 
     const events = h("fieldset", { class: "group" }, h("legend", {}, "Events"),
       h("div", { class: "listview", style: "max-height: 120px" }, h("table", {}, h("tbody", {},

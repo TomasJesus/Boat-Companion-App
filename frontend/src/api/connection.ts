@@ -81,7 +81,7 @@ export class Connection {
   }
 
   /** Ask the backend to send a command; resolves with the boat's answer. */
-  command(t: Command, args?: Record<string, string | number>): Promise<CommandResult> {
+  command(t: Command, args?: Record<string, unknown>): Promise<CommandResult> {
     const ref = "c" + this.nextRef++;
     return new Promise((resolve) => {
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
@@ -181,6 +181,7 @@ export const api = {
   geocode: (q: string) => call<{ results: Place[] }>("GET", "/api/geocode?q=" + encodeURIComponent(q)).then((r) => r.results),
   simSpeed: (timeFactor: number) => call<{ time_factor: number }>("POST", "/api/sim/speed", { time_factor: timeFactor }),
   simRange: (inRange: boolean) => call<{ in_range: boolean }>("POST", "/api/sim/range", { in_range: inRange }),
+  simBoat: (set: { gps?: boolean; sd?: boolean }) => call<{ gps: boolean; sd: boolean }>("POST", "/api/sim/boat", set),
   // Runs (stored in the data folder's runs\)
   listRuns: () => call<{ runs: RunMeta[] }>("GET", "/api/runs").then((r) => r.runs),
   getRun: (id: string) => call<RunReview>("GET", "/api/runs/" + encodeURIComponent(id)),

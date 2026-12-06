@@ -1,6 +1,7 @@
 """The hub: link <-> session log <-> browsers."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -8,7 +9,7 @@ import protocol as p
 from app.hub import Hub
 from boat_link import BoatLink
 
-from conftest import drain, log_lines, make_log, settle
+from conftest import drain, log_lines, make_log, session_ready, settle
 
 
 async def wait_until(condition, timeout=1.0):
@@ -23,7 +24,7 @@ async def wait_until(condition, timeout=1.0):
 async def running(hub):
     await hub.start()
     await wait_until(lambda: hub.link.connected)
-    await settle()
+    await session_ready(hub)
     yield hub
     await hub.stop()
 
@@ -47,7 +48,8 @@ async def test_a_new_browser_gets_a_status_snapshot_first(running):
     assert first["kind"] == "status"
     assert first["link"]["kind"] == "sim"
     assert first["link"]["connected"] is True
-    assert first["link"]["sim"] == {"in_range": True, "dropouts": False, "time_factor": 1.0}
+    assert first["link"]["sim"] == {"in_range": True, "dropouts": False, "time_factor": 1.0, "gps": True, "sd": True}
+    assert first["session"] == {"state": "ready", "why": None}
     assert first["estop"]["state"] == "idle"
     assert first["boat"]["hello"]["proto"] == p.PROTO
     assert first["boat"]["tel"]["arm"] == p.ARM_DISARMED
@@ -57,23 +59,56 @@ async def test_command_round_trip(running):
     queue = running.subscribe()
     drain(queue)
     reply = await running.handle_client_message({"kind": "cmd", "t": "ping", "ref": "r1"})
-    assert reply == {"kind": "cmd_sent", "ref": "r1", "id": 1, "t": "ping"}
+    n = reply["id"]
+    assert reply == {"kind": "cmd_sent", "ref": "r1", "id": n, "t": "ping"}
     await settle()
     envelopes = drain(queue)
     assert [e["kind"] for e in envelopes] == ["tx", "rx"]
-    assert envelopes[0]["msg"] == {"t": "ping", "id": 1}
-    assert envelopes[1]["msg"] == {"t": "ack", "id": 1, "cmd": "ping", "ok": True}
+    assert envelopes[0]["msg"] == {"t": "ping", "id": n}
+    assert envelopes[1]["msg"] == {"t": "ack", "id": n, "cmd": "ping", "ok": True}
 
     rows = [(row[2], row[3]) for row in log_lines(running.log)]
-    tx = rows.index(("TX", '{"t":"ping","id":1}'))
-    rx = rows.index(("RX", '{"t":"ack","id":1,"cmd":"ping","ok":true}'))
+    tx = rows.index(("TX", f'{{"t":"ping","id":{n}}}'))
+    rx = rows.index(("RX", f'{{"t":"ack","id":{n},"cmd":"ping","ok":true}}'))
     assert tx < rx
 
 
 async def test_command_ids_increase(running):
     first = await running.handle_client_message({"kind": "cmd", "t": "ping"})
-    second = await running.handle_client_message({"kind": "cmd", "t": "hello"})
-    assert (first["id"], second["id"]) == (1, 2)
+    second = await running.handle_client_message({"kind": "cmd", "t": "ping"})
+    assert second["id"] == first["id"] + 1 > 3  # after the session's hello, auth, time
+
+
+async def test_the_session_is_opened_with_hello_auth_and_time(running):
+    sent = [json.loads(row[3])["t"] for row in log_lines(running.log) if row[2] == "TX"]
+    assert sent == [p.HELLO, p.AUTH, p.TIME]
+    acks = [json.loads(row[3]) for row in log_lines(running.log) if row[2] == "RX" and '"ack"' in row[3]]
+    assert all(a["ok"] for a in acks[:3])
+    assert running.link.boat.signed_in
+
+
+async def test_a_refused_key_is_reported(tmp_path, sim_link):
+    sim_link.boat.key = "another key"
+    hub = Hub(sim_link, make_log(tmp_path, sim_link), reconnect_delay=0.01, ack_timeout=0.05)
+    await hub.start()
+    try:
+        await wait_until(lambda: hub.status()["session"]["state"] == "failed")
+        assert "refused our key" in hub.status()["session"]["why"]
+        reply = await hub.handle_client_message({"kind": "cmd", "t": "arm"})
+        await settle()
+        assert reply["kind"] == "cmd_sent"  # the boat decides: it answers "locked"
+    finally:
+        await hub.stop()
+
+
+async def test_the_boats_run_list_is_joined_from_its_parts(running):
+    queue = running.subscribe()
+    drain(queue)
+    for i in range(2):
+        running.link._received_line(json.dumps({"t": "runs", "part": i, "parts": 2, "runs": [{"id": f"r{i}", "ms": i}]}))
+    envelopes = [e for e in drain(queue) if e["kind"] == "boat_runs"]
+    assert len(envelopes) == 1 and [r["id"] for r in envelopes[0]["runs"]] == ["r0", "r1"]
+    assert [r["id"] for r in running.status()["boat_runs"]] == ["r0", "r1"]
 
 
 async def test_arm_goes_to_the_boat_which_decides(running):
@@ -85,12 +120,13 @@ async def test_arm_goes_to_the_boat_which_decides(running):
     assert (ack["cmd"], ack["ok"], ack["why"]) == ("arm", False, p.WHY_NO_ROUTE)
 
 
-@pytest.mark.parametrize("t", ["route_chunk", "fly", None, 5])
+@pytest.mark.parametrize("t", ["route_chunk", "hello", "auth", "fly", None, 5])
 async def test_browsers_cannot_send_other_commands(running, t):
+    before = sum(row[2] == "TX" for row in log_lines(running.log))
     reply = await running.handle_client_message({"kind": "cmd", "t": t, "ref": 9})
     assert reply["kind"] == "cmd_failed"
     assert reply["ref"] == 9
-    assert not any(row[2] == "TX" for row in log_lines(running.log))
+    assert sum(row[2] == "TX" for row in log_lines(running.log)) == before
 
 
 @pytest.mark.parametrize("data", [None, [], "cmd", {"t": "ping"}, {"kind": 3}, {"kind": "dance"}])
@@ -106,7 +142,6 @@ async def test_notes_and_labels_go_to_the_log_only(running):
     rows = log_lines(running.log)
     assert rows[-2][1:] == ["lake A", "LABEL", "lake A"]
     assert rows[-1][1:] == ["lake A", "NOTE", "windy"]
-    assert not any(row[2] == "TX" for row in rows)
 
 
 async def test_commands_fail_cleanly_while_disconnected(hub):
@@ -173,8 +208,8 @@ async def test_reconnects_after_failures_and_after_a_drop(tmp_path):
         assert link.attempts == 3
         link.drop()
         await wait_until(lambda: link.attempts == 4 and link.connected)
-        # Reconnecting never sends anything to the boat on its own.
-        assert link.sent == []
+        # Reconnecting sends only the session's hello, never a command on its own.
+        assert link.sent and all(json.loads(line)["t"] == p.HELLO for line in link.sent)
     finally:
         await hub.stop()
     texts = [row[3] for row in log_lines(hub.log)]

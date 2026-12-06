@@ -12,7 +12,7 @@ from app import run_data, run_export, runs_store
 from app.server import create_app, local_origins
 from sim.runs import SimRun
 
-from conftest import settle, square_route
+from conftest import session_ready, settle, square_route
 from test_sim_boat import Boat
 
 
@@ -40,7 +40,8 @@ def test_a_mission_is_recorded_from_start_to_the_end():
     assert run.header["route"] == boat.route_id and len(run.wp) == 2
     assert run.closed and run.close["why"] == p.EV_MISSION_DONE
     assert [e["what"] for e in run.events] == [p.EV_STARTED, p.EV_MISSION_DONE]
-    assert len(run.tel) >= 15  # a position per simulated second (300 m at 20 m/s), not per radio message
+    assert len(run.fence) == 4 and run.header["n_wp"] == 2 and run.header["n_fence"] == 4
+    assert len(run.tel) >= 30  # a position per simulated 0.5 s (300 m at 20 m/s), not per radio message
     assert run.tel[0]["lat"] == run.header["start"][0]  # recorded from the start point
     assert all(t["spd"] <= 20 for t in run.tel)  # the boat's own speed, not ×time factor
 
@@ -66,14 +67,52 @@ def test_runs_are_listed_and_sent_in_chunks():
     boat = Boat()
     text = finished(boat)
     boat.command(p.RUNS)
-    listing = [m for m in boat.sent if m["t"] == p.RUNS][-1]["runs"]
+    last = [m for m in boat.sent if m["t"] == p.RUNS][-1]
+    assert (last["part"], last["parts"]) == (0, 1)
+    listing = last["runs"]
     assert listing[0]["id"] == boat.runs[-1].id and listing[0]["crc"] == p.crc32_hex(text) and listing[0]["done"]
     assert boat.command(p.RUN_GET, run=listing[0]["id"], **{"from": 1})["ok"]
     boat.run_seconds(30)
     chunks = [m for m in boat.sent if m["t"] == p.RUN_CHUNK]
     end = [m for m in boat.sent if m["t"] == p.RUN_END][-1]
-    assert chunks[0]["i"] == 1 and end["n"] == chunks[0]["n"] and end["len"] == len(text.encode())
-    assert "".join(c["d"] for c in chunks) == text[p.CHUNK_SIZE:]
+    assert chunks[0]["i"] == 1 and end["n"] == chunks[0]["n"] and end["len"] == len(text)
+    assert "".join(c["d"] for c in chunks) == text[p.RUN_PIECE:]
+
+
+def test_the_list_comes_in_parts_of_four_newest_first():
+    boat = Boat()
+    for _ in range(14):
+        finished(boat)
+    boat.sent.clear()
+    boat.command(p.RUNS)
+    parts = [m for m in boat.sent if m["t"] == p.RUNS]
+    assert [(m["part"], m["parts"], len(m["runs"])) for m in parts] == [(0, 3, 4), (1, 3, 4), (2, 3, 4)]
+    ids = [r["id"] for m in parts for r in m["runs"]]
+    assert ids == [r.id for r in reversed(boat.runs[-12:])]
+
+
+def test_an_empty_card_is_one_empty_part():
+    boat = Boat()
+    boat.command(p.RUNS)
+    assert [m for m in boat.sent if m["t"] == p.RUNS] == [{"t": p.RUNS, "part": 0, "parts": 1, "runs": []}]
+
+
+def test_a_card_failure_leaves_an_unfinished_run_that_can_be_downloaded():
+    boat = Boat()
+    boat.cruise_speed = 20
+    assert boat.upload(square_route())["ok"]
+    boat.command(p.ARM)
+    boat.command(p.START)
+    boat.run_seconds(3)
+    boat.set_sd(False)
+    boat.run_seconds(60)
+    assert boat.command(p.RUN_GET, run=boat.runs[-1].id)["why"] == p.WHY_NO_SD
+    boat.set_sd(True)
+    boat.command(p.RUNS)
+    info = [m for m in boat.sent if m["t"] == p.RUNS][-1]["runs"][0]
+    assert info["done"] is False and info["end_ms"] is None
+    assert not run_data.parse(boat.runs[-1].text()).closed
+    assert boat.command(p.RUN_GET, run=info["id"])["ok"]
 
 
 def test_run_get_refusals():
@@ -83,7 +122,7 @@ def test_run_get_refusals():
     assert boat.upload(square_route())["ok"]
     boat.command(p.ARM)
     boat.command(p.START)
-    assert boat.command(p.RUN_GET, run=boat.runs[-1].id)["why"] == p.WHY_ON_MISSION  # still recording
+    assert boat.command(p.RUN_GET, run=boat.runs[-1].id)["why"] == p.WHY_RECORDING
 
 
 def test_losing_the_link_stops_a_download():
@@ -144,8 +183,25 @@ def test_exports():
     root = ET.fromstring(run_export.gpx("r1", run))
     assert root.find("{http://www.topografix.com/GPX/1/1}trk") is not None
     tel = run_export.telemetry_csv(run).splitlines()
-    assert tel[0].startswith("time_utc,ms,lat,lon") and len(tel) == len(run.tel) + 1
-    assert run_export.samples_csv(run).startswith("time_utc,ms,test_seq,lat,lon,boat_says,label")
+    assert tel[0].startswith("time_utc,ms,clock,lat,lon") and len(tel) == len(run.tel) + 1
+    assert run_export.samples_csv(run).startswith("time_utc,n,ms,lat,lon,fix,says,text")
+
+
+def test_samples_are_the_boats_sample_records():
+    boat = Boat()
+    boat.cruise_speed = 1.5
+    assert boat.upload(square_route())["ok"]
+    boat.command(p.ARM)
+    boat.command(p.START)
+    boat.run_seconds(300)
+    run = run_data.parse(boat.runs[-1].text())
+    assert len(run.samples) >= 4
+    review = run_data.review(run)
+    first = review["samples"][0]
+    assert set(first) == set(run_data.SAMPLE_FIELDS) and first["says"] in p.SAYS
+    assert sum(review["stats"]["by_says"].values()) == len(run.samples)
+    rows = run_export.samples_csv(run).splitlines()
+    assert len(rows) == len(run.samples) + 1
 
 
 # ---- download through the hub ----
@@ -159,7 +215,7 @@ async def running(hub, monkeypatch):
         if hub.link.connected:
             break
         await asyncio.sleep(0.005)
-    await settle()
+    await session_ready(hub)
     yield hub
     await hub.stop()
 
@@ -170,8 +226,8 @@ async def make_run(hub) -> str:
     assert (await hub.upload_route(square_route()))["ok"]
     await hub.send_command(p.ARM)
     await hub.send_command(p.START)
-    for _ in range(30):
-        boat.tick(1.0)
+    for _ in range(60):
+        boat.tick(0.5)
     await settle()
     assert boat.runs[-1].done
     return boat.runs[-1].id
@@ -206,10 +262,7 @@ async def test_a_lost_link_leaves_an_incomplete_run_that_can_be_resumed(running,
     got, total = first["chunks"]
     assert 0 < got < total
     running.link.set_in_range(True)
-    for _ in range(100):
-        if running.link.connected:
-            break
-        await asyncio.sleep(0.01)
+    await session_ready(running)
     second = await pump(running, asyncio.create_task(running.download_run(run_id, tmp_path / "runs")))
     assert second["state"] == "complete"
     assert not (tmp_path / "runs" / run_id / "partial.json").exists()
@@ -268,7 +321,7 @@ def test_bad_run_requests(client):
 
 
 def test_the_simulated_sd_card_file_can_be_saved(client, hub):
-    run = SimRun("r1", 0, "rx", square_route())
+    run = SimRun("r1", 0, p.CLOCK_GPS, "rx", square_route(), "sim-3", 1)
     run.close(1, p.EV_MISSION_DONE)
     hub.link.boat.runs.append(run)
     response = client.get("/api/sim/sd/r1")

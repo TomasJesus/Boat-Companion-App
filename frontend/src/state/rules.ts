@@ -1,5 +1,6 @@
 // UI decisions from the boat's reported state (PLAN.md 4.9). Pure and tested:
-// - Arm: one click, needs a known route on the boat. Never automatic.
+// - Arm: one click, needs a known route on the boat. Never automatic. After a "no GPS fix"
+//   refusal an "arm without GPS fix" box appears (indoor tests), gone after 30 s.
 // - Start: only once the boat reports armed; asks once.
 // - Disarm: one click while armed. E-STOP: always pressable, label shows what the boat confirmed.
 // - View: to Live when the boat reports ARMED; never back by itself.
@@ -7,7 +8,7 @@
 // - Runs: download / list only with a live link; one download at a time.
 // - Outcome: how the last mission ended (the boat's events), highlighted until the next arming.
 
-import { ARM_ARMED, ARM_DISARMED, EV_DISARMED, EV_ESTOP, EV_FENCE, EV_MISSION_DONE, MODE_MISSION, MODE_READY, MODE_STOPPED } from "../api/protocol";
+import { ARM_ARMED, ARM_DISARMED, EV_DISARMED, EV_ESTOP, EV_FENCE, EV_MISSION_DONE, EV_STOPPED, MODE_READY, MODE_STOPPED } from "../api/protocol";
 import type { EstopInfo } from "../api/envelopes";
 import { fmtClock } from "../ui/format";
 import { formatAge, isLive } from "./stale";
@@ -30,6 +31,8 @@ function linkProblem(state: AppState, nowMs: number): string | null {
   if (state.socket !== "open") return "the app has no connection to its backend";
   if (!state.linkConnected) return "the boat is not connected";
   if (!isLive(state, nowMs)) return "no fresh data from the boat";
+  if (state.session.state === "failed") return "not signed in to the boat: " + (state.session.why ?? "no answer");
+  if (state.session.state !== "ready") return "signing in to the boat…";
   return null;
 }
 
@@ -64,8 +67,20 @@ export function armButton(state: AppState, nowMs: number, routeReady: boolean): 
   if (tel.arm === ARM_ARMED) return no("already armed");
   if (!tel.route) return no("no route on the boat: upload one first");
   if (!routeReady) return no("upload this plan to the boat first");
+  if (tel.sd === false) return no("the boat's SD card is missing or not working");
   if (estopPending(state)) return no("an E-STOP is still waiting for the boat");
   return yes;
+}
+
+// ---- Arm without a GPS fix (PROTOCOL.md 5.3) ----
+
+export const NO_FIX_OPTION_MS = 30_000; // the box clears itself after this
+
+/** Show the "arm without GPS fix" box: only after the boat refused arm for no fix
+ *  (`refusedMs`), while disarmed and connected, and for 30 s from then. */
+export function noFixOption(state: AppState, nowMs: number, refusedMs: number | null): boolean {
+  if (refusedMs === null || nowMs - refusedMs > NO_FIX_OPTION_MS) return false;
+  return state.linkConnected && state.tel?.arm !== ARM_ARMED;
 }
 
 export function startButton(state: AppState, nowMs: number): ButtonState {
@@ -74,6 +89,7 @@ export function startButton(state: AppState, nowMs: number): ButtonState {
   const tel = state.tel!;
   if (tel.arm !== ARM_ARMED) return no("arm the boat first");
   if (tel.mode !== MODE_READY) return no(`the boat is ${tel.mode}`);
+  if (tel.sd === false) return no("the boat's SD card is missing or not working");
   return yes;
 }
 
@@ -149,6 +165,8 @@ export function missionOutcome(state: AppState): Outcome | null {
       return { title: "STOPPED: LEFT THE GEOFENCE", sub: at, look: "bad" };
     case EV_DISARMED:
       return { title: "MISSION ABANDONED", sub: `disarmed · ${at}`, look: "warn" };
+    case EV_STOPPED:
+      return { title: "STOPPED BY THE BOAT", sub: [end?.text, at].filter(Boolean).join(" · "), look: "bad" };
   }
   if (state.tel?.mode === MODE_STOPPED) return { title: "STOPPED", sub: "", look: "bad" };
   return null;
@@ -156,23 +174,23 @@ export function missionOutcome(state: AppState): Outcome | null {
 
 // ---- Sensor page ----
 
-export type SensorAction = "led" | "read" | "test" | "cal" | "abort" | "set" | "get";
+export type SensorAction = "led" | "read" | "test" | "cal" | "stop" | "set" | "get";
 
 /** Which sensor commands make sense now. Anything else the boat may still refuse (shown inline). */
 export function sensorButtons(state: AppState, nowMs: number): Record<SensorAction, ButtonState> {
-  const all = (b: ButtonState): Record<SensorAction, ButtonState> => ({ led: b, read: b, test: b, cal: b, abort: b, set: b, get: b });
+  const all = (b: ButtonState): Record<SensorAction, ButtonState> => ({ led: b, read: b, test: b, cal: b, stop: b, set: b, get: b });
   const problem = linkProblem(state, nowMs);
   if (problem) return all(no(problem));
   const st = state.sensor.state;
   if (!st) return { ...all(no("no sensor state from the boat yet")), get: yes };
-  if (state.tel?.mode === MODE_MISSION) {
-    return { ...all(no("on a mission the boat measures on its own")), get: yes };
+  if (state.tel?.arm === ARM_ARMED) {
+    return { ...all(no("the boat is armed: it measures on its own")), get: yes };
   }
   const busy = st.busy ? no(st.calibrating ? "a calibration is running" : "a test is running") : yes;
-  const working = st.sensor_ok ? busy : no("the sensor is not working");
+  const working = st.found ? busy : no("the sensor is not working");
   return {
-    led: busy, set: busy, read: working, test: working, cal: working,
-    abort: st.busy ? yes : no("nothing is running"),
+    led: busy, set: busy, read: working, test: working, cal: working, // the LEDs work without the AS7341
+    stop: st.busy ? yes : no("nothing is running"),
     get: yes,
   };
 }

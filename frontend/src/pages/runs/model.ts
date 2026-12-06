@@ -1,7 +1,7 @@
 // Runs page decisions and texts, pure so they can be tested.
 
 import type { DownloadInfo } from "../../api/envelopes";
-import { EV_DISARMED, EV_ESTOP, EV_FENCE, EV_MISSION_DONE, type BoatRunInfo } from "../../api/protocol";
+import { EV_DISARMED, EV_ESTOP, EV_STOPPED, EV_FENCE, EV_MISSION_DONE, type BoatRunInfo } from "../../api/protocol";
 import type { RunMeta } from "../../api/runs";
 
 /** What the app can do with one run on the boat's list. */
@@ -50,6 +50,7 @@ const END_TEXT: Record<string, string> = {
   [EV_ESTOP]: "Stopped by E-stop",
   [EV_FENCE]: "Stopped: left the geofence",
   [EV_DISARMED]: "Disarmed",
+  [EV_STOPPED]: "Stopped by the boat",
 };
 
 /** How the run ended, from the boat's close record. */

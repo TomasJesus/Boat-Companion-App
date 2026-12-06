@@ -105,25 +105,23 @@ on the day of the demo and honesty about limits matter more than features, range
   use the simulator.
 
 ### Contract with the boat
-- `docs/PROTOCOL.md` is the contract between this app and the boat firmware. **It is not
-  decided yet.** Do not invent a wire format quietly: propose it in PROTOCOL.md, mark it as a
-  proposal, and ask before building on it. Once agreed: change PROTOCOL.md first, then both
-  sides; the protocol has a `proto` version, bumped on breaking changes.
-- Transport: Bluetooth LE to the boat (no Wi-Fi). For testing before BLE hardware exists:
-  wired USB serial to the D1 mini, same messages and the same size limits as BLE. Proposed
-  BLE shape: one "UART-style" service (a write characteristic app → boat, a notify
-  characteristic boat → app) carrying newline-terminated JSON messages with a type field `t`.
+- `docs/PROTOCOL.md` is the contract between this app and the boat firmware: **protocol v1,
+  agreed 6 Dec 2026** (`proto` = 1). The user designs it and the boat-side library BoatLink.
+  Do not change it quietly: propose a change, ask, then change PROTOCOL.md first and both
+  sides after; `proto` is bumped on breaking changes. The app and the simulator speak v1
+  (since M9); the boat-side BoatLink is next.
+- Transport: Bluetooth LE to the boat (no Wi-Fi), Nordic UART Service, newline-terminated
+  JSON with a type field `t`. For testing before BLE hardware exists: wired USB serial to the
+  D1 mini, same messages and the same size limits.
 - Every command gets an answer (accepted / refused + reason); safety commands are idempotent
   and carry an id so a re-sent E-stop is harmless.
 - BLE packets are small (~20–240 bytes): keep messages compact. Long data (a route, a run's
   data, a log file) goes in numbered chunks with a total count and checksum; the receiver
   confirms. A route is never "half sent", and a run download is only marked complete when
   every chunk and the checksum match.
-- Telemetry: about 1–2 messages per second while connected (position, state, battery, latest
-  sensor data). Raw sensor channels are sent when there is a new reading, not on every message.
-- Starting point for the sensor messages: the bacteria sensor bench protocol (sensor repo,
-  `docs/PROTOCOL.md`, protocol 6: `reading`, `test`, `detect`, `cal`, `calpt`, `state`). Reuse its
-  message shapes where they fit instead of designing new ones.
+- Telemetry: every 0.5 s while connected (position, state, battery, SD card). Sensor
+  messages are sent when there is something new.
+- Sensor messages carry the BacteriaSensor library's own structs (PROTOCOL.md section 9).
 - Units in names or documented once: WGS84 decimal degrees (`lat`, `lon`), metres, seconds,
   percent; UTC times (ISO 8601 in logs, ms in messages).
 
@@ -187,7 +185,7 @@ Recorded in `docs/PLAN.md` section 4: route = start + waypoints + end + geofence
 checklist (export / upload only when every check passes); geofence proposed with a margin, then
 edited; the boat enforces the geofence and disarms itself at the end point; sensor data always
 sent in full; JSON Lines run data; wired D1 mini testing; data folder; TypeScript + Vitest.
-The protocol in `docs/PROTOCOL.md` is TEMPORARY (simulator testing only) until M9.
+Protocol v1 in `docs/PROTOCOL.md` is agreed and used by the app and the simulator (M9).
 Still open: the questions in PLAN.md section 9.
 Stretch: bacteria map overlay on the Runs page: sample points coloured by the boat's answer
 (cyanobacteria / none / uncertain) and sized by signal, with route and track; optional

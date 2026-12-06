@@ -17,7 +17,7 @@ export function goodPlan(): Plan {
 }
 
 export function tel(fields: Partial<Telemetry> = {}): Telemetry {
-  return { t: "tel", ms: 1000, arm: "disarmed", mode: "idle", lat: S[0], lon: S[1], fix: true, hdg: 0, spd: 0, bat: 90, route: null, wp: -1, ...fields };
+  return { t: "tel", ms: 1000, arm: "disarmed", mode: "idle", lat: S[0], lon: S[1], fix: true, hdg: 0, spd: 0, bat: 90, route: null, wp: -1, clock: "gps", smp: 0, sd: true, ...fields };
 }
 
 export function rxTel(pcMs: number, fields: Partial<Telemetry> = {}): Envelope {
@@ -27,7 +27,7 @@ export function rxTel(pcMs: number, fields: Partial<Telemetry> = {}): Envelope {
 
 export function statusEnv(connected = true): Envelope {
   return {
-    kind: "status", app: "0.1", proto: "temp-1",
+    kind: "status", app: "0.1", proto: 1, session: { state: "ready", why: null },
     link: { kind: "sim", description: "simulated boat", connected, sim: { in_range: true } },
     data_dir: null, log_file: null, log_error: null,
     boat: { hello: null, tel: null, tel_pc_ms: null },

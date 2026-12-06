@@ -72,6 +72,12 @@ class SimSpeedIn(BaseModel):
     time_factor: float = Field(ge=1, le=100)
 
 
+class SimBoatIn(BaseModel):
+    """Simulator: take the GPS fix or the SD card away (either or both)."""
+    gps: bool | None = None
+    sd: bool | None = None
+
+
 def create_app(
     hub: Hub,
     *,
@@ -240,6 +246,20 @@ def create_app(
         hub.log.info(f"simulator: time x{body.time_factor:g} (set by the user)")
         hub.link.boat.time_factor = body.time_factor
         return {"time_factor": body.time_factor}
+
+    @app.post("/api/sim/boat", dependencies=[Depends(own_pages_only)])
+    def sim_boat(body: SimBoatIn) -> dict[str, Any]:
+        """Simulator only: GPS fix and SD card of the simulated boat (to test refusals)."""
+        if not isinstance(hub.link, SimLink):
+            raise HTTPException(status_code=404, detail="not running the simulator")
+        boat = hub.link.boat
+        if body.gps is not None:
+            hub.log.info(f"simulator: GPS fix {'on' if body.gps else 'off'} (set by the user)")
+            boat.set_gps(body.gps)
+        if body.sd is not None:
+            hub.log.info(f"simulator: SD card {'in' if body.sd else 'removed'} (set by the user)")
+            boat.set_sd(body.sd)
+        return {"gps": boat.gps, "sd": boat.sd_ok}
 
     @app.get("/api/sim/sd/{run_id}", dependencies=[Depends(own_pages_only)])
     def sim_sd_file(run_id: str) -> Response:

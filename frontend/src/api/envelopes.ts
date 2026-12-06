@@ -38,10 +38,23 @@ export interface BoatRoute {
   fence: LatLon[];
 }
 
+/** The backend's session with the boat: hello, auth with the built-in key, time (PROTOCOL.md 4). */
+export interface SessionInfo {
+  state: "none" | "starting" | "ready" | "failed";
+  why: string | null;
+}
+
+export interface SimInfo {
+  in_range: boolean;
+  time_factor?: number;
+  gps?: boolean; // the simulated GPS has a fix
+  sd?: boolean; // the simulated SD card works
+}
+
 export interface Status {
   app: string;
-  proto: string;
-  link: { kind: string; description: string; connected: boolean; since_ms?: number | null; sim?: { in_range: boolean; time_factor?: number } };
+  proto: number;
+  link: { kind: string; description: string; connected: boolean; since_ms?: number | null; sim?: SimInfo };
   data_dir: string | null;
   log_file: string | null;
   log_error: string | null;
@@ -51,8 +64,9 @@ export interface Status {
   upload: UploadInfo | null;
   boat_route: BoatRoute | null;
   sensor?: BoatMessage[]; // the latest sensor messages, to replay in order
-  boat_runs?: BoatRunInfo[] | null; // the boat's last "runs" list
+  boat_runs?: BoatRunInfo[] | null; // the boat's last list of runs
   download?: DownloadInfo | null;
+  session?: SessionInfo;
 }
 
 export type Envelope =
@@ -66,6 +80,8 @@ export type Envelope =
   | ({ kind: "upload"; pc_ms: number } & UploadInfo)
   | { kind: "boat_route"; pc_ms: number; route: BoatRoute }
   | ({ kind: "download"; pc_ms: number } & DownloadInfo)
+  | ({ kind: "session"; pc_ms: number } & SessionInfo)
+  | { kind: "boat_runs"; pc_ms: number; runs: BoatRunInfo[] }
   | { kind: "note"; pc_ms: number; text: string }
   | { kind: "label"; pc_ms: number; text: string }
   | { kind: "cmd_sent"; ref: string | null; id: number; t: string }
