@@ -1,8 +1,8 @@
-"""Entry point of the desktop executable: the backend with the simulated boat, opened in the
-default browser. Extra command-line options go through (e.g. --data-dir, --port, --sim-fast).
+"""Entry point of the desktop executable: the backend opened in the default browser.
 
-Only the simulated boat exists until the wired / Bluetooth links (M10 / M11); the app shows
-"SIMULATED BOAT" in its top bar.
+Simulated boat by default (the top bar says SIMULATED BOAT). `BoatCompanion.exe --ble` talks
+to the real boat over Bluetooth LE. Other options go through (e.g. --data-dir, --port,
+--sim-fast, --ble-name).
 """
 
 import sys
@@ -10,7 +10,9 @@ import sys
 from app.__main__ import main
 
 if __name__ == "__main__":
-    code = main(["--sim", "--open", *sys.argv[1:]])
+    args = sys.argv[1:]
+    which = [] if "--ble" in args or "--sim" in args else ["--sim"]  # never the real boat by surprise
+    code = main([*which, "--open", *args])
     if code and getattr(sys, "frozen", False):
         input("\nThe app did not start (see above). Press Enter to close this window.")  # keep the message readable
     sys.exit(code)

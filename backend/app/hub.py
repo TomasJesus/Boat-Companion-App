@@ -503,6 +503,8 @@ class Hub:
             raise DownloadBusy("another download is running")
         async with self._download_lock:
             n, chunks = runs_store.load_partial(runs_dir, run_id)
+            # A partial saved by an older version may hold damaged pieces: keep only full ones.
+            chunks = {i: d for i, d in chunks.items() if len(d) == p.RUN_PIECE or (n is not None and i == n - 1)}
             dl = self._dl = _Download(run_id, n, chunks)
             start = 0
             while start in chunks:
@@ -541,6 +543,10 @@ class Hub:
             if len(text) == end.get("len") and p.crc32_hex(text) == end.get("crc"):
                 meta = runs_store.save_download(runs_dir, dl.run, text, n, end["crc"], boat)
                 state = "complete"
+            elif len(text) != end.get("len"):
+                del dl.chunks[n - 1]  # the others are checked to be full: the last one is short
+                state, why = "incomplete", "last chunk damaged"
+                reset = True
             else:
                 dl.chunks = {}  # some piece is wrong and we cannot tell which: start again
                 state, why = "incomplete", "checksum did not match: download it again"
@@ -571,6 +577,10 @@ class Hub:
             i, n, d = msg.get("i"), msg.get("n"), msg.get("d")
             if not (isinstance(i, int) and isinstance(n, int) and isinstance(d, str) and 0 <= i < n):
                 self.log.warn(f"unusable run chunk: {str(msg)[:120]}")
+                return
+            # Every piece but the last is exactly RUN_PIECE long: another length means lost bytes.
+            if (i < n - 1 and len(d) != p.RUN_PIECE) or not 0 < len(d) <= p.RUN_PIECE:
+                self.log.warn(f"run chunk {i} has the wrong length ({len(d)}): it is asked for again")
                 return
             dl.n = n
             dl.chunks[i] = d

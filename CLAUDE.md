@@ -57,15 +57,14 @@ on the day of the demo and honesty about limits matter more than features, range
     Stretch: bacteria map overlay (see Open decisions).
 - `backend/boat_link/` – the only code that talks to the boat. Interface: `connect`,
   `disconnect`, `send(message)`, events `message`, `connected`, `disconnected`, `error`.
-  Implementations: `ble` (real boat), `serial` (wired USB to the D1 mini, testing only) and
-  `sim`.
+  Implementations: `ble` (real boat, bleak) and `sim`. No wired link (PLAN.md 4.7).
 - `backend/sim/` – simulated boat with the same messages and the same safety behaviour: boots
   disarmed, follows an uploaded route after arm + start, keeps going when the link drops,
   stops on E-stop, goes out of range now and then, answers sensor requests with canned data.
 - `desktop/` – packaging of the executable.
 - `firmware/` – PlatformIO project for the microcontroller side of the link (see
-  `firmware/CLAUDE.md`). Testing on a Wemos D1 mini clone (ESP8266, **no Bluetooth**); final
-  target Arduino Nano ESP32 (ESP32-S3, BLE). Not needed until data goes to / from a board.
+  `firmware/CLAUDE.md`): the BoatLink library (boat side of the protocol, BLE) and a bench
+  sketch, on an ESP32-S3-DevKitC (N16R8) clone. Bluetooth from the start, no wired link.
 - `docs/` – `PLAN.md` (design, decisions, milestones), `PROTOCOL.md` (app ↔ boat contract),
   `PROJECT.md` (background of the wider boat project, copied from the boat repo).
 
@@ -77,7 +76,9 @@ on the day of the demo and honesty about limits matter more than features, range
 - Frontend build: `cd frontend && npm run build`; the backend then serves the app itself.
 - Tests: `cd backend && .venv\Scripts\python -m pytest`, `cd frontend && npm test`.
 - Desktop build: see `desktop/README.md`.
-- Firmware build: `cd firmware && pio run` (D1 mini) / `pio run -e nano_esp32`. Upload only when asked.
+- Real boat: `cd backend && .venv\Scripts\python -m app --ble` (Bluetooth: only when asked).
+- Firmware build: `cd firmware && pio run` (ESP32-S3 dev board) / `pio run -e nano_esp32`;
+  tests `pio test -e native`. Upload only when asked.
 
 ## Rules
 
@@ -109,10 +110,9 @@ on the day of the demo and honesty about limits matter more than features, range
   agreed 6 Dec 2026** (`proto` = 1). The user designs it and the boat-side library BoatLink.
   Do not change it quietly: propose a change, ask, then change PROTOCOL.md first and both
   sides after; `proto` is bumped on breaking changes. The app and the simulator speak v1
-  (since M9); the boat-side BoatLink is next.
+  (since M9); the boat side is the BoatLink library in `firmware/lib/BoatLink/` (M10 / M11).
 - Transport: Bluetooth LE to the boat (no Wi-Fi), Nordic UART Service, newline-terminated
-  JSON with a type field `t`. For testing before BLE hardware exists: wired USB serial to the
-  D1 mini, same messages and the same size limits.
+  JSON with a type field `t`. No wired link (dropped 7 Dec 2026, PLAN.md 4.7).
 - Every command gets an answer (accepted / refused + reason); safety commands are idempotent
   and carry an id so a re-sent E-stop is harmless.
 - BLE packets are small (~20–240 bytes): keep messages compact. Long data (a route, a run's
@@ -184,7 +184,8 @@ on the day of the demo and honesty about limits matter more than features, range
 Recorded in `docs/PLAN.md` section 4: route = start + waypoints + end + geofence, made with a
 checklist (export / upload only when every check passes); geofence proposed with a margin, then
 edited; the boat enforces the geofence and disarms itself at the end point; sensor data always
-sent in full; JSON Lines run data; wired D1 mini testing; data folder; TypeScript + Vitest.
+sent in full; JSON Lines run data; Bluetooth from the start (no wired link); data folder;
+TypeScript + Vitest.
 Protocol v1 in `docs/PROTOCOL.md` is agreed and used by the app and the simulator (M9).
 Still open: the questions in PLAN.md section 9.
 Stretch: bacteria map overlay on the Runs page: sample points coloured by the boat's answer

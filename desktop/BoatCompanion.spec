@@ -12,7 +12,9 @@ a = Analysis(
     pathex=[str(ROOT / "backend")],
     datas=[(str(ROOT / "frontend" / "dist"), "frontend")],  # served by the backend (app/launch.py)
     # uvicorn picks its HTTP / WebSocket parts at run time, so PyInstaller cannot see them.
-    hiddenimports=collect_submodules("uvicorn") + collect_submodules("websockets"),
+    # bleak is imported only with --ble and picks its Windows (winrt) backend at run time.
+    hiddenimports=collect_submodules("uvicorn") + collect_submodules("websockets")
+    + collect_submodules("bleak") + collect_submodules("winrt"),
     excludes=["pytest", "_pytest", "tkinter", "PyInstaller"],
     noarchive=False,
 )

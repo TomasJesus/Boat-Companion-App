@@ -280,6 +280,41 @@ async def test_a_wrong_checksum_is_never_complete(running, tmp_path):
     assert result["state"] == "incomplete" and "checksum" in result["why"]
 
 
+async def test_a_chunk_that_lost_bytes_is_asked_for_again(running, tmp_path):
+    # Seen on the real boat: the radio dropped bytes inside a chunk that was still valid JSON.
+    run_id = await make_run(running)
+    task = asyncio.create_task(running.download_run(run_id, tmp_path / "runs"))
+
+    def spoil():
+        chunk = running.link.boat._outbox[0]
+        assert chunk["i"] < chunk["n"] - 1
+        chunk["d"] = chunk["d"][:100] + chunk["d"][150:]
+
+    first = await pump(running, task, after=spoil)
+    assert first["state"] == "incomplete" and first["why"] == "chunks missing"
+    second = await pump(running, asyncio.create_task(running.download_run(run_id, tmp_path / "runs")))
+    assert second["state"] == "complete"
+    saved = (tmp_path / "runs" / run_id / "run.jsonl").read_text(encoding="utf-8")
+    assert saved == running.link.boat.runs[-1].text()
+
+
+async def test_a_short_last_chunk_is_the_only_one_fetched_again(running, tmp_path):
+    run_id = await make_run(running)
+    task = asyncio.create_task(running.download_run(run_id, tmp_path / "runs"))
+
+    def spoil():
+        last = running.link.boat._outbox[-2]  # the one before run_end
+        assert last["i"] == last["n"] - 1 and len(last["d"]) > 1
+        last["d"] = last["d"][:-1]
+
+    first = await pump(running, task, after=spoil)
+    assert first["state"] == "incomplete" and first["why"] == "last chunk damaged"
+    got, total = first["chunks"]
+    assert got == total - 1
+    second = await pump(running, asyncio.create_task(running.download_run(run_id, tmp_path / "runs")))
+    assert second["state"] == "complete"
+
+
 async def test_downloading_an_unknown_run_is_refused(running, tmp_path):
     result = await running.download_run("r999", tmp_path / "runs")
     assert result["state"] == "refused" and result["why"] == p.WHY_NO_RUN

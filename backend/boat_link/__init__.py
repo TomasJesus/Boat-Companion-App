@@ -1,7 +1,8 @@
 """The only code that talks to the boat.
 
-`BoatLink` (base.py) is the interface; implementations: `SimLink` (sim.py) now, `serial`
-(wired D1 mini, testing only) and `ble` later. See docs/PLAN.md section 2.
+`BoatLink` (base.py) is the interface; implementations: `SimLink` (sim.py, the simulated
+boat) and `BleLink` (ble.py, the real boat over Bluetooth LE with bleak). See docs/PLAN.md
+section 2.
 """
 
 from .base import (

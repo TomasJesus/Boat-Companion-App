@@ -5,8 +5,10 @@
 > file first, then both sides; a breaking change bumps `proto`. Adding an optional field does
 > not.
 >
-> The app and its simulator speak this protocol (milestone M9). The boat side, BoatLink, is
-> written next (section 12).
+> The app and its simulator speak this protocol (milestone M9). The boat side is the BoatLink
+> library in `firmware/lib/BoatLink/` (M10 / M11, section 12). 7 Dec 2026: the wired USB
+> serial link was dropped (Bluetooth LE only) and the ESP32-S3 dev board pins were added
+> (section 10.1); no message changed.
 
 The boat side is one C library, **BoatLink**, that the boat firmware includes, like
 BacteriaSensor: one header, `boatlink_begin()` in `setup()`, `boatlink_update()` in every
@@ -18,7 +20,7 @@ code drives the boat, decides when to sample and tells BoatLink where it is (sec
 
 | BoatLink (library) | Boat code (navigation firmware) |
 |---|---|
-| Bluetooth LE (or USB serial for tests), framing, parsing, answers, the shared key | GPS, compass, motors, navigation, turbidity |
+| Bluetooth LE, framing, parsing, answers, the shared key | GPS, compass, motors, navigation, turbidity |
 | Arm / start / disarm / E-stop rules and the mode (section 7) | Drives **only** while `boatlink_may_drive()` is true; checks it every loop |
 | Receives, checks and stores the route (also in flash) | Follows the route; reports the next target and the end |
 | Geofence check on every position during a mission | Reports every GPS position; decides what to do when GPS is lost |
@@ -31,7 +33,8 @@ them and the boat code cannot forget one.
 
 ## 2. Transport
 
-**Bluetooth LE** (Arduino Nano ESP32, ESP32-S3). One app connected at a time.
+**Bluetooth LE** (ESP32-S3: the ESP32-S3-DevKitC bench board, the Arduino Nano ESP32). One app
+connected at a time.
 
 - Nordic UART Service: service `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`;
   RX `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` (app → boat, write);
@@ -43,9 +46,8 @@ them and the boat code cannot forget one.
   `\n`. Each side cuts what it sends into packets of at most MTU − 3 bytes (20 bytes at worst,
   ~240 usually). The app writes with response, so its packets arrive in order and are not lost.
 
-**USB serial** (bench tests, e.g. the D1 mini stand-in without Bluetooth): 115200 baud, 8N1,
-the same lines and limits. Lines that do not start with `{` (boot messages, debug prints)
-are logged and ignored by the app.
+There is no wired link. USB only powers the board and carries BoatLink's debug output (a
+serial monitor), never protocol messages.
 
 ## 3. Lines
 
@@ -198,7 +200,7 @@ is checked as soon as a fix comes during the mission. The SD card is needed eith
 
 | `t` | When | Fields |
 |---|---|---|
-| `hello` | after the `hello` command | `proto` (1), `fw` (e.g. `"boatlink-1.0"`), `board` (`"nano_esp32"`, `"d1_mini"`), `boat` (name), `boot` (random 1–65535 per power-up: a new value means the boat restarted), `up` (seconds since start), `nonce`, `key` (true when a key is set) |
+| `hello` | after the `hello` command | `proto` (1), `fw` (e.g. `"boatlink-1.0"`), `board` (`"esp32s3_devkitc"`, `"nano_esp32"`), `boat` (name), `boot` (random 1–65535 per power-up: a new value means the boat restarted), `up` (seconds since start), `nonce`, `key` (true when a key is set) |
 | `tel` | every 0.5 s while connected, and at once after every mode change | below |
 | `ack` | every command | `id`, `cmd`, `ok`, `why` |
 | `event` | something happened | `ms`, `what`, optional `text` |
@@ -350,20 +352,23 @@ labelled a visualisation.
 
 ### 10.1 The SD card module
 
-A 3.3 V SPI module with the pins `3V3`, `CS`, `MOSI`, `CLK`, `MISO`, `GND`. The Nano ESP32's
-pins are 3.3 V too, so it connects directly:
+A 3.3 V SPI module with the pins `3V3`, `CS`, `MOSI`, `CLK`, `MISO`, `GND`. The ESP32-S3's
+pins are 3.3 V too, so it connects directly. Any free pins work: they are set in `BoatLink.h`
+(`BOATLINK_SD_CS`, `_MOSI`, `_SCK`, `_MISO`) or in `platformio.ini`.
 
-| Module | Nano ESP32 | Note |
-|---|---|---|
-| 3V3 | 3V3 | the card draws short ~100 mA peaks while writing: a 10 µF capacitor across 3V3–GND at the module helps |
-| GND | GND | |
-| CLK | D13 (SCK) | D13 also drives the on-board LED, which flickers while the card works: harmless |
-| MOSI | D11 (COPI) | |
-| MISO | D12 (CIPO) | |
-| CS | D10 | `BOATLINK_SD_CS`; any free pin works |
+| Module | ESP32-S3-DevKitC (bench) | Nano ESP32 | Note |
+|---|---|---|---|
+| 3V3 | 3V3 | 3V3 | the card draws short ~100 mA peaks while writing: a 10 µF capacitor across 3V3–GND at the module helps |
+| GND | GND | GND | |
+| CS | GPIO39 | D10 | `BOATLINK_SD_CS` |
+| MOSI | GPIO40 | D11 (COPI) | |
+| CLK | GPIO41 | D13 (SCK) | on the Nano, D13 also drives the on-board LED, which flickers while the card works: harmless |
+| MISO | GPIO42 | D12 (CIPO) | |
 
-The AS7341 uses I2C (A4 / A5) and the sensor LEDs D5 / D6, so nothing shares a pin. Card:
-FAT32, at most 32 GB.
+The rest of the bench board's wiring, so nothing shares a pin: AS7341 SDA GPIO8 / SCL GPIO9,
+sensor LEDs blue GPIO4 / amber GPIO5 (LED supply from the 5V pin, which gives USB's 5 V once
+the board's IN-OUT pad is bridged), test buttons GPIO6 / 7 / 15. GPIO35–37 are taken by the
+board's octal PSRAM. On the Nano: AS7341 on A4 / A5, LEDs D5 / D6. Card: FAT32, at most 32 GB.
 
 **Library: the `SD` library of the ESP32 Arduino core** (`#include <SD.h>`).
 
@@ -372,8 +377,6 @@ FAT32, at most 32 GB.
   when the power is cut with a file open.
 - Fast enough with a lot to spare: a run writes a few hundred bytes per second, and reading
   for a download is far faster than Bluetooth.
-- The ESP8266 core (the D1 mini) has an `SD` library with the same functions, so the wired
-  tests use the same code.
 - Not chosen: **SdFat** (faster, exFAT for cards over 32 GB, but an extra dependency whose API
   changed between versions; we need neither) and **SD_MMC** (needs 4-bit SD wiring, not SPI).
 
@@ -469,7 +472,7 @@ The library's header is the final word on names; this is the shape.
 
 ```c
 #include "BacteriaSensor.h"
-#include "BoatLink.h"    // settings at the top: BOATLINK_NAME, BOATLINK_KEY, BLE or serial, BOATLINK_SD_CS
+#include "BoatLink.h"    // settings at the top: BOATLINK_NAME, BOATLINK_KEY, the SD card pins
 
 void setup() {
     boatlink_begin();                        // also starts BacteriaSensor and the SD card

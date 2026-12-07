@@ -1,8 +1,9 @@
-"""Start the backend:  python -m app --sim  [--data-dir PATH] [--port N] [--open]
+"""Start the backend:  python -m app --sim | --ble  [--data-dir PATH] [--port N] [--open]
 
+--sim: the simulated boat. --ble: the real boat over Bluetooth LE (it looks for the boat's name,
+"Sentinel" unless --ble-name / --ble-address say otherwise, and connects).
 Listens on 127.0.0.1 only. --open is the desktop way (desktop/launcher.py): pick a free port,
-or reuse this app if it already runs, and open the default browser once it answers. For now only the simulated boat exists; the wired (D1 mini) and
-Bluetooth links come in milestones M10 / M11 (docs/PLAN.md).
+or reuse this app if it already runs, and open the default browser once it answers.
 """
 
 import argparse
@@ -19,6 +20,8 @@ from app.launch import choose_port, frontend_dist, open_when_ready, set_console_
 from app.paths import prepare
 from app.server import create_app, local_origins
 from app.session_log import SessionLog
+from boat_link.base import BoatLink
+from boat_link.ble import DEFAULT_NAME, BleLink
 from boat_link.sim import SimLink
 from sim.boat import SimBoat
 
@@ -28,7 +31,13 @@ HOST = "127.0.0.1"  # local only: this is a desktop app, never a server
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m app", description="Boat companion app backend")
-    parser.add_argument("--sim", action="store_true", help="use the simulated boat")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--sim", action="store_true", help="use the simulated boat")
+    which.add_argument("--ble", action="store_true", help="the real boat over Bluetooth LE")
+    parser.add_argument("--ble-name", default=DEFAULT_NAME, metavar="NAME",
+                        help=f"Bluetooth name of the boat (default {DEFAULT_NAME})")
+    parser.add_argument("--ble-address", default=None, metavar="ADDR",
+                        help="connect to this Bluetooth address instead of looking for the name")
     parser.add_argument("--data-dir", type=Path, default=None,
                         help="folder for routes, runs and logs (default: Documents/BoatCompanion)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"default {DEFAULT_PORT}")
@@ -43,9 +52,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if not args.sim:
-        print("Only the simulated boat exists so far (wired / Bluetooth links: M10 / M11).\n"
-              "Start with:  python -m app --sim", file=sys.stderr)
+    if not (args.sim or args.ble):
+        print("Say which boat:  python -m app --sim  (simulated)  or  --ble  (the real boat, Bluetooth)",
+              file=sys.stderr)
         return 2
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -65,7 +74,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     paths = prepare(args.data_dir)
-    link = SimLink(SimBoat(time_factor=args.sim_fast), dropouts=args.sim_dropouts)
+    link: BoatLink
+    if args.ble:
+        link = BleLink(name=args.ble_name, address=args.ble_address)
+    else:
+        link = SimLink(SimBoat(time_factor=args.sim_fast), dropouts=args.sim_dropouts)
     log = SessionLog(paths.logs, link_kind=link.kind, link_description=link.description,
                      proto=str(protocol.PROTO))
     if not log.ok:
@@ -78,11 +91,12 @@ def main(argv: list[str] | None = None) -> int:
     app = create_app(hub, allowed_origins=local_origins(port), frontend_dir=frontend,
                      routes_dir=paths.routes, runs_dir=paths.runs)
 
-    print(f"Boat companion app {__version__}  (SIMULATED boat, protocol {protocol.PROTO})")
+    boat = "SIMULATED boat" if args.sim else f"Bluetooth boat '{args.ble_address or args.ble_name}'"
+    print(f"Boat companion app {__version__}  ({boat}, protocol {protocol.PROTO})")
     print(f"  open    http://{HOST}:{port}")
     print(f"  data    {paths.root}")
     print(f"  log     {log.path}")
-    if args.sim_fast != 1 or args.sim_dropouts:
+    if args.sim and (args.sim_fast != 1 or args.sim_dropouts):
         print(f"  sim     time x{args.sim_fast:g}, dropouts {'on' if args.sim_dropouts else 'off'}")
     if args.open:
         set_console_title("Boat Companion - close this window to stop the app")

@@ -19,14 +19,13 @@ only comes in when data has to go to / from a real board (milestone M10+).
 ## 2. Architecture
 
 See the diagram in `CLAUDE.md`. Browser ↔ FastAPI backend on localhost (HTTP + one
-WebSocket) ↔ boat through `backend/boat_link/`, which has three implementations behind one
+WebSocket) ↔ boat through `backend/boat_link/`, which has two implementations behind one
 interface:
 
 | Implementation | Talks to | Used for |
 |---|---|---|
 | `sim` | `backend/sim/` (simulated boat, in-process) | development, tests, demos. Built first |
-| `serial` | D1 mini over USB (pyserial) | **testing only**: real hardware before BLE |
-| `ble` | the boat over Bluetooth LE (bleak) | the real thing: ESP32-S3 dev board, then the Nano ESP32 |
+| `ble` | the boat over Bluetooth LE (bleak) | the real thing: ESP32-S3 dev board (M10 / M11) |
 
 The rest of the backend and the frontend never know which one is in use.
 
@@ -36,7 +35,8 @@ The rest of the backend and the frontend never know which one is in use.
 backend/
   protocol.py          message names, size limit, encode / decode (docs/PROTOCOL.md)
   app/
-    __main__.py        command line: --sim, --data-dir, --port; starts uvicorn on 127.0.0.1
+    __main__.py        command line: --sim | --ble (--ble-name, --ble-address), --data-dir,
+                       --port; starts uvicorn on 127.0.0.1
     paths.py           the data folder and its subfolders
     launch.py          desktop start (--open): frontend in the bundle, port reuse, opens
                        the browser once the backend answers (M8)
@@ -62,6 +62,8 @@ backend/
     base.py            BoatLink: connect / disconnect / send + events (message, connected,
                        disconnected, error); shared line decoding
     sim.py             SimLink: passes encoded lines to and from sim.SimBoat (as on a wire)
+    ble.py             BleLink: the real boat over Bluetooth LE (bleak, Nordic UART Service):
+                       scan by name / address, notifications -> lines, writes of MTU-3 bytes
   sim/
     boat.py            SimBoat: the simulated boat (states, rules, route, driving, geofence)
     sensor.py          SimSensor: the bacteria sensor with canned data in the bench
@@ -361,22 +363,30 @@ what such a map could look like; it is not a validated product.
   percent) are comparable across a run.
   Revisit with real runs.
 
-### 4.7 Wired test link (D1 mini)
+### 4.7 No wired link (decided 7 Dec 2026)
 
-The D1 mini (ESP8266) has no Bluetooth, so hardware tests start **wired**: `boat_link/serial`
-over USB, same newline-terminated JSON messages as BLE.
+The ESP32-S3 dev board arrived before any wired test was needed, so the planned wired D1 mini
+link (`boat_link/serial`) was dropped: **Bluetooth LE from the start**. USB only powers the
+board (and gives the 5 V for the sensor LEDs) and shows debug output on the serial monitor.
 
-- The serial link enforces the **same message size limits as BLE**, so nothing works wired
-  that would fail over BLE.
-- It is a test link only. The real boat link is BLE.
-- Opening a COM port counts as talking to hardware: only when the user asks.
+### 4.8 `firmware/`: BoatLink (M10 / M11)
 
-### 4.8 `firmware/`
+`firmware/lib/BoatLink/` is the boat side of PROTOCOL.md, built like BacteriaSensor: one
+header (`BoatLink.h`: settings, then every function with a comment), `boatlink_begin()` /
+`boatlink_update()`, internals in `src/internal/`, and all board access in one file
+(`bl_hw_arduino.cpp`) behind a portable interface (`bl_hw.h`), so the PC unit tests
+(`pio test -e native`) run the real library on a fake board.
 
-For now: a stand-in boat on the D1 mini for wired tests (M10). With the ESP32-S3 dev board: a
-**link library** for the boat firmware (BLE service, framing, chunking), like the
-BacteriaSensor library in the sensor rig, tested on the dev board and then used on the Nano
-ESP32 (M11).
+- Bluetooth: the ESP32 Arduino core's own `BLEStream` (NUS, NimBLE); no extra library. One app
+  at a time: a second one is dropped and advertising stops while the app is connected. Bytes
+  from any other connection are ignored.
+- E-stop: noticed in the Bluetooth receive handler, so `boatlink_may_drive()` is false before
+  the next `loop()`.
+- SD card: the core's `SD` library on its own SPI pins; checked every 2 s, tried again every
+  5 s while not on a mission. Route and run counter: LittleFS (flash).
+- `firmware/src/main.cpp` is a bench "boat" for the dev board: fake GPS (console), buttons for
+  sample / target reached / stop switch, no motors. The boat code (boat repo) replaces it.
+- Pins: `firmware/platformio.ini` (dev board) and PROTOCOL.md 10.1 (Nano ESP32).
 
 ### 4.9 User interface (concept v3, `docs/ui-concept/`)
 
@@ -452,8 +462,8 @@ export writes start, waypoints and end as a route.
 | M7 | Runs page: download (sim), completeness check, review on map, SD import, export GeoJSON / GPX / CSV | no (done) |
 | M8 | Desktop executable | no (done) |
 | M9 | Protocol v1 (agreed in `PROTOCOL.md`) in the backend, frontend and simulator: key, `time`, arm without fix, `no_sd`, new sensor messages, no route limits; `temp-1` removed | no (done) |
-| M10 | Wired link: `boat_link/serial` + D1 mini stand-in firmware | D1 mini |
-| M11 | BLE: link library on the ESP32-S3 dev board, `boat_link/ble` | ESP32-S3 |
+| M10 | BoatLink library (boat side of protocol v1) + bench sketch on the ESP32-S3 dev board, PC unit tests; no wired link (4.7) | ESP32-S3 (built and unit-tested; hardware test by the user) |
+| M11 | `boat_link/ble` (bleak), `--ble` | ESP32-S3 (tested with a fake client; real link test by the user) |
 | M12 | Stretch: bacteria map overlay | no (done, demonstration) |
 
 The executable (M8) can move earlier if a demo needs it.
@@ -470,8 +480,17 @@ The executable (M8) can move earlier if a demo needs it.
 
 ## 8. Known pitfalls
 
-- Opening the D1 mini's COM port can **reset the board** (DTR / RTS auto-reset), so it reboots
-  disarmed. Harmless for a test board; never something the app does on its own.
+- Opening the dev board's COM port (serial monitor) can **reset the board** (DTR / RTS
+  auto-reset), so it reboots disarmed. Harmless on the bench; never something the app does.
+- Windows caches a Bluetooth device's GATT table. `BleLink` asks for a fresh one on every
+  connect, so re-flashed firmware is seen correctly. If Windows still misbehaves: remove the
+  board in Windows' Bluetooth settings (we never pair, but Windows may remember it).
+- `BLEStream::write()` (ESP32 core) reports a notification the stack had no buffer for as
+  sent: in a burst (a run download) bytes were lost and chunks garbled (bench test, 7 Dec
+  2026). BoatLink uses `writeTo()` for its one connection, which stops there; the app also
+  rejects a run chunk whose length is not 300 (the last: 1 … 300) and asks for it again.
+- The dev board's debug output goes to the USB port marked **COM / UART**; the other one
+  (USB, native) shows nothing with the default settings.
 - A terminal or VS Code window opened before Node.js was installed does not see `node` / `npm`:
   restart VS Code.
 - TypeScript 7 is the new native compiler. If an editor feature or tool misbehaves with it,
@@ -487,5 +506,5 @@ The executable (M8) can move earlier if a demo needs it.
 
 ## 9. Open questions
 
-1. **Which ESP32-S3 module** the new dev board has (printed on the metal shield, e.g.
-   `ESP32-S3-WROOM-1 N16R8`): sets the flash size / PSRAM in `platformio.ini`.
+1. ~~Which ESP32-S3 module the dev board has~~: N16R8 (16 MB flash, 8 MB octal PSRAM), set in
+   `platformio.ini` (7 Dec 2026).

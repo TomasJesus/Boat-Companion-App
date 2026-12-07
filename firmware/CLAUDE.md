@@ -1,31 +1,43 @@
 # firmware/
 
-The microcontroller side of the app <-> boat link. Not the boat's navigation firmware (that
-lives in the boat repo). Plan (docs/PLAN.md 4.7): first a stand-in "boat" on the D1 mini for
-wired USB tests (milestone M10), then a BLE link library for the boat firmware (like
-BacteriaSensor in the sensor rig), tested on the ESP32-S3-DevKitC, used on the Nano ESP32.
-Nothing here until the protocol is agreed (M9).
+The boat side of the app <-> boat link: the **BoatLink** library (`lib/BoatLink/`, protocol v1
+of docs/PROTOCOL.md over Bluetooth LE) and a bench test sketch (`src/main.cpp`) that stands in
+for the boat code on the ESP32-S3 dev board. Not the boat's navigation firmware (that lives in
+the boat repo and includes BoatLink like it includes BacteriaSensor). See docs/PLAN.md 4.7 / 4.8.
+
+## Layout
+- `lib/BacteriaSensor/`: the sensor library, copied from the sensor rig. Do not change it here
+  without asking (its home is the rig repo); pins are set from `platformio.ini`.
+- `lib/BoatLink/`: `src/BoatLink.h` (settings + API, the only file the boat code needs),
+  `src/BoatLink.c` (core: lines, session, commands, modes, telemetry, time),
+  `src/internal/`: `bl_route` (route upload, checks, flash, geofence), `bl_runs` (SD card:
+  run files, index, runs list, downloads), `bl_sensor` (BacteriaSensor for the app), `bl_json`,
+  `bl_crypto` (CRC-32, HMAC-SHA256), `bl_hw.h` (portable board interface) and
+  `bl_hw_arduino.cpp` (the ONLY file with Arduino / ESP-IDF calls: BLEStream, SD, LittleFS).
+- `src/main.cpp`: bench sketch: fake GPS from the serial console, buttons, no motors.
+- `test/test_boatlink/`: unity tests on the PC with a fake board (`fake_hw.c`: in-memory
+  Bluetooth, SD, flash, clock; sensor not connected). The session tests run in order.
 
 ## Boards
-- `d1_mini` (default): Wemos D1 mini clone, ESP8266, same board as the sensor test rig. Most
-  hardware testing. **It has no Bluetooth.**
-- `esp32s3_devkitc`: ESP32-S3-DevKitC-1, same chip as the Nano ESP32. BLE testing when it
-  arrives. Board id assumes the N8 module; change the flash size for other modules.
-- `nano_esp32`: Arduino Nano ESP32 (ESP32-S3), the final target, Bluetooth LE.
+- `esp32s3_devkitc` (default): ESP32-S3-DevKitC-1 clone, N16R8 module. Bench board. Pins in
+  `platformio.ini` (sensor SDA 8 / SCL 9, LEDs blue 4 / amber 5, SD CS 39 / MOSI 40 / CLK 41 /
+  MISO 42, buttons 6 / 7 / 15). GPIO35-37 are taken by the octal PSRAM.
+- `nano_esp32`: Arduino Nano ESP32, pins as in PROTOCOL.md 10.1. Builds; not tested.
+- The D1 mini env was removed: no Bluetooth, and the wired link was dropped (PLAN.md 4.7).
 
 ## Commands (run in this folder)
-- Build: `pio run` (D1 mini) / `pio run -e esp32s3_devkitc` / `pio run -e nano_esp32`.
-  If `pio` is not on PATH it is at
+- Build: `pio run` (dev board) / `pio run -e nano_esp32`. If `pio` is not on PATH it is at
   `%USERPROFILE%\.platformio\penv\Scripts\pio.exe`.
 - Unit tests: `pio test -e native`. Needs gcc on PATH (WinLibs in
   `%LOCALAPPDATA%\Programs\winlibs\mingw64\bin` on this PC).
 - Upload / monitor (`pio run -t upload`, `pio device monitor`): only when asked. They take the
-  COM port and talk to real hardware.
+  COM port and talk to real hardware. Debug output is on the board's COM / UART USB port.
 
 ## Rules
-- docs/PROTOCOL.md (v1, agreed) is the contract. The boat-side library BoatLink (section 12)
-  is written when the user asks.
-- Keep it readable for C programmers: plain C style, few C++ features, short comments on
-  ESP-specific calls.
-- Board `#if`s in as few places as possible; the ESP8266 has no FPU and ~80 kB RAM.
+- docs/PROTOCOL.md (v1, agreed) is the contract. BoatLink speaks it; the app's simulator
+  (`backend/sim/`) shows the same behaviour. A change to one side is a change to both.
+- Keep it readable for C programmers: plain C in the library (C++ only in
+  `bl_hw_arduino.cpp` and the sketch), short comments on ESP-specific calls.
+- Board-specific code only in `bl_hw_arduino.cpp`; everything else must build in the native
+  tests.
 - `.pio/` is build output. Never edit it.

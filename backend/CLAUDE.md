@@ -8,8 +8,9 @@
   `--open` (desktop way: free port or reuse a running app, opens the browser; don't use it in
   your own checks, it opens the user's browser).
   For your own checks always pass `--data-dir <scratchpad>` so no test logs land in Documents.
-- Real boat: not built yet (M11). It will use Bluetooth (scan / connect), so only when asked.
-- Wired D1 mini (testing): opens a COM port, so only when asked. Option names decided in M10.
+- Real boat: `.venv\Scripts\python -m app --ble` (`--ble-name NAME`, default `Sentinel`, or
+  `--ble-address ADDR`). It scans for and connects to Bluetooth devices, so **only when asked**.
+- No wired link (PLAN.md 4.7).
 - Tests: `.venv\Scripts\python -m pytest` (simulator only, never real hardware).
 
 ## Layout (docs/PLAN.md section 2.1)
@@ -35,7 +36,8 @@
   `disconnect`, `send(message)`, `startup` / `shutdown`; events `LinkConnected`,
   `LinkDisconnected`, `LinkMessage`, `LinkBadLine`, `LinkError` to listeners).
   Implementations: `sim.py` (in-process, lines delivered on the next loop turn like a wire);
-  later `serial` (pyserial, wired D1 mini, testing only, same size limits as BLE) and `ble`.
+  `ble.py` (`BleLink`, bleak: scan by name / address, NUS notifications -> lines, writes cut to
+  MTU-3 with response, no GATT cache; tests use a fake finder / client, never Bluetooth).
 - `sim/boat.py`: `SimBoat`, the simulated boat. Lines in, lines out: session (nonce, key,
   remembered acks), states, arm / start / disarm / E-stop rules and refusals (incl. `no_fix`,
   `no_sd`, arm without fix), route upload, drives straight legs, disarms at the end, stops on
