@@ -212,7 +212,7 @@ static void test_hello_answers_in_order(void)
     const char *cal = strstr(o, "{\"t\":\"cal\"");
     TEST_ASSERT_NOT_NULL(hello);
     TEST_ASSERT_TRUE(hello < tel && tel < sensor && sensor < cal);
-    TEST_ASSERT_NOT_NULL(strstr(hello, "\"proto\":1,\"fw\":\"boatlink-1.0\""));
+    TEST_ASSERT_NOT_NULL(strstr(hello, "\"proto\":1,\"fw\":\"boatlink-1.1\""));
     TEST_ASSERT_NOT_NULL(strstr(hello, "\"key\":true"));
     TEST_ASSERT_NOT_NULL(strstr(sensor, "\"found\":false"));
     TEST_ASSERT_NOT_NULL(strstr(tel, "\"clock\":\"boot\",\"arm\":\"disarmed\",\"mode\":\"idle\",\"lat\":null"));
@@ -227,11 +227,48 @@ static void test_locked_until_auth(void)
     char mac[17], fields[64];
     expect_ack(cmd("arm", NULL), "arm", "locked");
     expect_ack(cmd("route_end", NULL), "route_end", "locked");
+    expect_ack(cmd("b_set", ",\"motor_pct\":40"), "b_set", "locked");
     expect_ack(cmd("auth", ",\"mac\":\"0000000000000000\""), "auth", "bad_key");
     bl_auth_mac(BOATLINK_KEY, nonce, mac);
     snprintf(fields, sizeof(fields), ",\"mac\":\"%s\"", mac);
     expect_ack(cmd("auth", fields), "auth", NULL);
     expect_ack(cmd("arm", NULL), "arm", "no_route");   /* signed in: now the real checks */
+}
+
+static void test_boat_settings(void)
+{
+    const char *o;
+    TEST_ASSERT_FALSE(boatlink_add_setting("Motor", 0, 100, 50));         /* capitals */
+    TEST_ASSERT_FALSE(boatlink_add_setting("id", 0, 100, 50));            /* a protocol field */
+    TEST_ASSERT_FALSE(boatlink_add_setting("much_too_long_name", 0, 1, 0));
+    TEST_ASSERT_FALSE(boatlink_add_setting("motor_pct", 0, 100, 101));    /* value out of range */
+    TEST_ASSERT_TRUE(boatlink_add_setting("motor_pct", 0, 100, 50));
+    TEST_ASSERT_TRUE(boatlink_add_setting("smp_m", 1, 500, 10));
+    o = update();   /* added while connected: the app is told */
+    TEST_ASSERT_NOT_NULL(strstr(o, "{\"t\":\"b_cfg\",\"set\":{\"motor_pct\":50,\"smp_m\":10},"
+                                   "\"min\":{\"motor_pct\":0,\"smp_m\":1},\"max\":{\"motor_pct\":100,\"smp_m\":500}}"));
+
+    o = cmd("b_set", ",\"motor_pct\":40,\"other\":1");   /* unknown fields are ignored */
+    expect_ack(o, "b_set", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(o, "\"set\":{\"motor_pct\":40,\"smp_m\":10}"));
+    TEST_ASSERT_EQUAL_INT32(40, boatlink_setting("motor_pct"));
+
+    /* one bad value refuses everything */
+    expect_ack(cmd("b_set", ",\"motor_pct\":30,\"smp_m\":0"), "b_set", "bad");
+    expect_ack(cmd("b_set", ",\"motor_pct\":2.5"), "b_set", "bad");
+    expect_ack(cmd("b_set", ",\"motor_pct\":\"30\""), "b_set", "bad");
+    expect_ack(cmd("b_set", ",\"other\":1"), "b_set", "bad");
+    TEST_ASSERT_EQUAL_INT32(40, boatlink_setting("motor_pct"));
+    TEST_ASSERT_EQUAL_INT32(0, boatlink_setting("nothing"));
+
+    /* a new hello reports them after cal */
+    o = send("{\"t\":\"hello\",\"id\":2}");
+    TEST_ASSERT_TRUE(strstr(o, "{\"t\":\"cal\"") < strstr(o, "{\"t\":\"b_cfg\""));
+    memcpy(nonce, strstr(o, "\"nonce\":\"") + 9, 16);
+    char mac[17], fields[64];
+    bl_auth_mac(BOATLINK_KEY, nonce, mac);
+    snprintf(fields, sizeof(fields), ",\"mac\":\"%s\"", mac);
+    expect_ack(cmd("auth", fields), "auth", NULL);
 }
 
 static void test_route_upload_example(void)
@@ -659,6 +696,7 @@ int main(void)
     RUN_TEST(test_boots_idle_and_disarmed);
     RUN_TEST(test_hello_answers_in_order);
     RUN_TEST(test_locked_until_auth);
+    RUN_TEST(test_boat_settings);
     RUN_TEST(test_route_upload_example);
     RUN_TEST(test_route_refusals_keep_the_old_route);
     RUN_TEST(test_arm_needs_a_fix_or_no_fix_ok);

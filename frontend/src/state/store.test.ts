@@ -63,6 +63,13 @@ describe("store", () => {
     expect(apply(initialState(), real).simTimeFactor).toBeNull();
   });
 
+  it("knows when it is the online demo (off unless the backend says so)", () => {
+    expect(apply(initialState(), statusEnv()).demo).toBe(false);
+    const demo = statusEnv();
+    if (demo.kind === "status") demo.demo = true;
+    expect(apply(initialState(), demo).demo).toBe(true);
+  });
+
   it("keeps only the newest messages", () => {
     let s = initialState();
     for (let i = 0; i < MAX_MESSAGES + 10; i++) s = reduce(s, { kind: "bad_rx", pc_ms: i, line: "x" + i, problem: "?" });
@@ -127,5 +134,18 @@ describe("store", () => {
     if (status.kind === "status") s = apply(s, { ...status, boat_runs: [], download: null });
     expect(s.boatRuns).toEqual([]);
     expect(s.download).toBeNull();
+  });
+
+  it("keeps the boat's settings while the link is up", () => {
+    const cfg = { t: "b_cfg", set: { motor_pct: 50 }, min: { motor_pct: 0 }, max: { motor_pct: 100 } };
+    let s = apply(initialState(), statusEnv(true), { kind: "rx", pc_ms: 1, line: "", msg: cfg });
+    expect(s.boatCfg?.set).toEqual({ motor_pct: 50 });
+    s = apply(s, { kind: "rx", pc_ms: 2, line: "", msg: { t: "b_cfg", set: [] } }); // unusable: ignored
+    expect(s.boatCfg?.set).toEqual({ motor_pct: 50 });
+    s = apply(s, { kind: "link", pc_ms: 3, connected: false, text: "lost" });
+    expect(s.boatCfg).toBeNull();
+    const status = statusEnv(true);
+    if (status.kind === "status") s = apply(s, { ...status, boat: { ...status.boat, cfg: cfg } });
+    expect(s.boatCfg?.set.motor_pct).toBe(50);
   });
 });

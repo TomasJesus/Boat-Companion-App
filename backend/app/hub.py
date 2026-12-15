@@ -19,7 +19,7 @@ Browser <-> backend messages ("envelopes", JSON objects with a "kind") are NOT t
 protocol; they carry it. Backend -> browser:
 
     status      snapshot on connect: link (+ since_ms), log file, sample label, last hello /
-                telemetry, E-stop, upload, sensor = [msg, …] (the latest sensor messages,
+                telemetry / boat settings (b_cfg), E-stop, upload, sensor = [msg, …] (the latest sensor messages,
                 replayed by the page in order: state, calibration, samples, …),
                 boat_runs (the boat's last list of runs), download, session
     rx          a boat message:      pc_ms, line (unchanged), msg
@@ -48,7 +48,8 @@ protocol; they carry it. Backend -> browser:
 Browser -> backend:
 
     cmd    t (a command from BROWSER_COMMANDS), optional ref, optional args (the command's
-           fields, p.COMMAND_FIELDS; anything else is dropped)
+           fields, p.COMMAND_FIELDS; b_set: whole numbers for names in the boat's b_cfg;
+           anything else is dropped)
     note   text  (written to the log as NOTE)
     label  text  (sample label, written to the log; never sent to the boat)
 
@@ -78,7 +79,7 @@ from boat_link import (
 
 # Commands a browser may send directly. Route upload is done by the backend itself.
 # hello / auth / time belong to the session the hub opens itself.
-BROWSER_COMMANDS = frozenset({p.PING, p.ARM, p.START, p.DISARM, p.ESTOP, p.RUNS}) | p.SENSOR_COMMANDS
+BROWSER_COMMANDS = frozenset({p.PING, p.ARM, p.START, p.DISARM, p.ESTOP, p.RUNS, p.B_SET}) | p.SENSOR_COMMANDS
 DOWNLOAD_IDLE = 5.0  # seconds without a chunk: the download stops (resume later)
 DOWNLOAD_REPORT_EVERY = 25  # chunks between progress envelopes
 RECENT_SAMPLES = 50  # final test results kept for a page that (re)connects
@@ -143,6 +144,7 @@ class Hub:
     ) -> None:
         self.link = link
         self.log = log
+        self.demo = False  # online demo (python -m app --demo): the top bar says so
         self.data_root = data_root
         self.reconnect_delay = reconnect_delay
         self.ack_timeout = ack_timeout
@@ -156,6 +158,7 @@ class Hub:
         self._last_hello: dict[str, Any] | None = None
         self._last_tel: dict[str, Any] | None = None
         self._last_tel_pc_ms: int | None = None
+        self._boat_cfg: dict[str, Any] | None = None  # the boat's settings (b_cfg), this connection
         self._overflow_warned = False
         self._link_since_ms: int | None = None
         self._boat_runs: list[dict[str, Any]] | None = None
@@ -244,6 +247,7 @@ class Hub:
     def status(self) -> dict[str, Any]:
         return {
             "app": __version__,
+            "demo": self.demo,
             "proto": p.PROTO,
             "link": {
                 "kind": self.link.kind,
@@ -260,6 +264,7 @@ class Hub:
                 "hello": self._last_hello,
                 "tel": self._last_tel,
                 "tel_pc_ms": self._last_tel_pc_ms,
+                "cfg": self._boat_cfg,
             },
             "estop": dict(self._estop),
             "upload": self._last_upload,
@@ -319,10 +324,25 @@ class Hub:
             raise CommandError(f"not a command: {str(t)[:50]}")
         if t == p.ESTOP:
             return {"t": p.ESTOP, "id": self.estop()}
-        allowed = p.COMMAND_FIELDS.get(t, frozenset())
-        msg = self._new_command(t, **{k: v for k, v in (args or {}).items() if k in allowed})
+        if t == p.B_SET:
+            fields = self._setting_fields(args or {})
+        else:
+            allowed = p.COMMAND_FIELDS.get(t, frozenset())
+            fields = {k: v for k, v in (args or {}).items() if k in allowed}
+        msg = self._new_command(t, **fields)
         await self._transmit(msg)
         return msg
+
+    def _setting_fields(self, args: dict[str, Any]) -> dict[str, int]:
+        """b_set: only settings the boat reported, whole numbers only; the boat checks ranges."""
+        known = self._boat_cfg.get("set") if self._boat_cfg else None
+        if not isinstance(known, dict):
+            raise CommandError("the boat has no settings")
+        fields = {k: v for k, v in args.items()
+                  if k in known and isinstance(v, int) and not isinstance(v, bool)}
+        if not fields:
+            raise CommandError("no known boat setting with a whole number")
+        return fields
 
     def _new_command(self, t: str, **fields: Any) -> dict[str, Any]:
         msg = {"t": t, "id": self._next_id, **fields}
@@ -617,6 +637,7 @@ class Hub:
         elif isinstance(event, LinkDisconnected):
             self.log.info(f"disconnected: {event.reason}")
             self._link_since_ms = None
+            self._boat_cfg = None  # the next boat (or the same after a restart) reports its own
             self._link_down.set()
             if self._session_task is not None:
                 self._session_task.cancel()
@@ -647,6 +668,8 @@ class Hub:
             self._keep_sensor(msg)
         elif t == p.RUNS:
             self._on_runs(msg)
+        elif t == p.B_CFG:
+            self._boat_cfg = msg
         elif t == p.RUN_END:
             self._on_run_chunk(msg)
         elif t == p.TEL:

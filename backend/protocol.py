@@ -44,7 +44,11 @@ RUNS = "runs"            # part, parts, runs: up to 4 entries per message
 RUN_CHUNK = "run_chunk"  # run, i, n, d: a piece of a run file
 RUN_END = "run_end"      # run, n, len, crc: the last piece was sent
 
-BOAT_MESSAGES = frozenset({HELLO, TEL, ACK, EVENT, ERROR, RUNS, RUN_CHUNK, RUN_END}) | SENSOR_MESSAGES
+# Boat settings (PROTOCOL.md 5.4): the boat code's own settings, changed with B_SET.
+B_CFG = "b_cfg"  # set, min, max: objects name -> whole number
+SETTINGS_MAX = 8
+
+BOAT_MESSAGES = frozenset({HELLO, TEL, ACK, EVENT, ERROR, RUNS, RUN_CHUNK, RUN_END, B_CFG}) | SENSOR_MESSAGES
 
 # Records only found in a run file (the boat's SD card), not on the live link.
 RUN_HEADER = "run"         # first line: id, ms, clock, route, start, end, n_wp, n_fence, fw, boot
@@ -75,15 +79,16 @@ S_CAL = "s_cal"    # calibration with clean water
 S_STOP = "s_stop"  # stop a test / calibration
 S_SET = "s_set"    # gain (index), pct (test LED power)
 S_GET = "s_get"    # sensor, every calpt, cal
+B_SET = "b_set"    # name: value for one or more of the boat's settings (fields from its b_cfg)
 
 SENSOR_COMMANDS = frozenset({S_LED, S_READ, S_TEST, S_CAL, S_STOP, S_SET, S_GET})
 COMMANDS = frozenset({HELLO, AUTH, PING, TIME, ARM, START, DISARM, ESTOP, ROUTE_BEGIN, ROUTE_CHUNK,
-                      ROUTE_END, RUNS, RUN_GET, RUN_STOP}) | SENSOR_COMMANDS
+                      ROUTE_END, RUNS, RUN_GET, RUN_STOP, B_SET}) | SENSOR_COMMANDS
 
 # Accepted before the session is signed in (PROTOCOL.md section 4).
 UNLOCKED_COMMANDS = frozenset({HELLO, AUTH, PING, TIME, RUNS, RUN_GET, RUN_STOP, S_GET, ESTOP})
 
-# The fields a browser may give a command besides "t" and "id".
+# The fields a browser may give a command besides "t" and "id" (B_SET: the names in b_cfg).
 COMMAND_FIELDS: dict[str, frozenset[str]] = {
     ARM: frozenset({"no_fix_ok"}),
     S_LED: frozenset({"led", "pct"}),

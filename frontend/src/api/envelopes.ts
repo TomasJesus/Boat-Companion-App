@@ -53,13 +53,14 @@ export interface SimInfo {
 
 export interface Status {
   app: string;
+  demo?: boolean; // the online demo (app --demo): simulated boat on a shared server
   proto: number;
   link: { kind: string; description: string; connected: boolean; since_ms?: number | null; sim?: SimInfo };
   data_dir: string | null;
   log_file: string | null;
   log_error: string | null;
   label?: string;
-  boat: { hello: Hello | null; tel: Telemetry | null; tel_pc_ms: number | null };
+  boat: { hello: Hello | null; tel: Telemetry | null; tel_pc_ms: number | null; cfg?: BoatMessage | null };
   estop: EstopInfo;
   upload: UploadInfo | null;
   boat_route: BoatRoute | null;

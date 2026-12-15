@@ -19,7 +19,8 @@ Behaviour (PROTOCOL.md sections 4–10):
 What the simulated *boat code* decides (the real boat code may decide differently):
 - GPS lost on a mission: it stops (`stopped`, "no GPS");
 - SD card fails on a mission: it heads straight for the end point (with a `note`);
-- it takes a sample every SAMPLE_EVERY_S on a mission and stands still while measuring.
+- it takes a sample every `smp_m` metres on a mission and stands still while measuring;
+- its settings (PROTOCOL.md 5.4, `b_set` / `b_cfg`): `smp_m` only (no motors to set).
 
 Simulator-only conveniences (a real boat does not do these):
 - when a route is stored while not on a mission, the boat is put at the route's start point;
@@ -58,7 +59,8 @@ RECORDED = frozenset({p.EVENT, p.SRUN, p.SAMPLE})  # on the SD card besides tele
 STOP_EVENTS = frozenset({p.EV_MISSION_DONE, p.EV_ESTOP, p.EV_FENCE, p.EV_DISARMED, p.EV_STOPPED})
 ROUTE_MEMORY = 400_000  # bytes the simulated board has for a route (else too_big)
 
-SAMPLE_EVERY_S = 30.0  # on a mission the boat takes a sample this often (simulated seconds)
+SAMPLE_EVERY_M = 45  # default sample spacing on a mission (metres; ~30 s at cruise speed)
+SETTINGS_RANGE = {"smp_m": (1, 1000)}  # the simulated boat code's settings: min, max
 
 # What a command handler returns: None (accepted) or the "why" of a refusal, plus the events
 # (what, text) to send after the ack.
@@ -106,7 +108,8 @@ class SimBoat:
         self._update_clock()
 
         self.sensor = SimSensor(self._send, lambda: (self.lat, self.lon, self.gps), self._ms, self._rng)
-        self._since_sample = 0.0
+        self._since_sample = 0.0  # metres driven since the last sample
+        self.settings: dict[str, int] = {"smp_m": SAMPLE_EVERY_M}
         self._held: list[dict[str, Any]] | None = None  # messages a command caused, sent after its ack
         self.runs: list[SimRun] = []  # the SD card, oldest first
         self._run: SimRun | None = None  # being recorded
@@ -180,11 +183,12 @@ class SimBoat:
         while seconds > 1e-9:
             step = min(STEP_S, seconds)
             seconds -= step
+            before = (self.lat, self.lon)
             self._move(step)
             self.sensor.advance(step)
             if self.mode == p.MODE_MISSION:
-                self._since_sample += step
-                if self._since_sample >= SAMPLE_EVERY_S and self.sensor.sample():
+                self._since_sample += geo.distance(before, (self.lat, self.lon))
+                if self._since_sample >= self.settings["smp_m"] - 1e-6 and self.sensor.sample():
                     self._since_sample = 0.0
             if self._run is not None:
                 self._run.add(self.telemetry(real_time=False))
@@ -301,7 +305,7 @@ class SimBoat:
             p.DISARM: self._cmd_disarm, p.ESTOP: self._cmd_estop,
             p.ROUTE_BEGIN: self._cmd_route_begin, p.ROUTE_CHUNK: self._cmd_route_chunk,
             p.ROUTE_END: self._cmd_route_end, p.RUNS: self._cmd_runs, p.RUN_GET: self._cmd_run_get,
-            p.RUN_STOP: self._cmd_run_stop,
+            p.RUN_STOP: self._cmd_run_stop, p.B_SET: self._cmd_b_set,
         }
 
     def _cmd_hello(self, _msg: dict[str, Any]) -> CommandResult:
@@ -310,6 +314,25 @@ class SimBoat:
         self._send(self._hello())
         self._send(self.telemetry())
         self.sensor.hello()
+        self._send(self._cfg())
+        return None, []
+
+    def _cfg(self) -> dict[str, Any]:
+        return {"t": p.B_CFG, "set": dict(self.settings),
+                "min": {k: lo for k, (lo, _) in SETTINGS_RANGE.items()},
+                "max": {k: hi for k, (_, hi) in SETTINGS_RANGE.items()}}
+
+    def _cmd_b_set(self, msg: dict[str, Any]) -> CommandResult:
+        # All values checked first: one bad value refuses the whole command (PROTOCOL.md 5.4).
+        given = {k: msg[k] for k in SETTINGS_RANGE if k in msg}
+        for k, v in given.items():
+            lo, hi = SETTINGS_RANGE[k]
+            if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                return p.WHY_BAD, []
+        if not given:
+            return p.WHY_BAD, []
+        self.settings.update(given)
+        self._send(self._cfg())
         return None, []
 
     def _cmd_auth(self, msg: dict[str, Any]) -> CommandResult:

@@ -5,7 +5,6 @@ import pytest
 
 import protocol as p
 from sim import sensor as s
-from sim.boat import SAMPLE_EVERY_S
 
 from conftest import square_route
 from test_sim_boat import Boat
@@ -112,10 +111,11 @@ def test_a_missing_sensor_is_reported(boat):
 
 def test_the_boat_samples_on_its_own_during_a_mission(boat):
     boat.cruise_speed = 0.1  # slow, so the mission lasts
+    boat.settings["smp_m"] = 3
     assert boat.upload(square_route())["ok"]
     boat.command(p.ARM)
     boat.command(p.START)
-    boat.run_seconds(SAMPLE_EVERY_S + 25)
+    boat.run_seconds(55)  # 5.5 m: one sample at 3 m
     sample = of(boat, p.SAMPLE)[-1]
     assert abs(sample["lat"] - boat.lat) < 0.001
     assert boat.telemetry()["smp"] >= 1

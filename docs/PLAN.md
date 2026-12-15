@@ -4,7 +4,7 @@
 > here (structure, names, milestones) should change when real work shows a better way. When a
 > decision is made or changes, update this file so it stays the current picture, not a history.
 > Background on the wider boat project is in `docs/PROJECT.md`; the app ↔ boat contract is
-> `docs/PROTOCOL.md` (protocol v1, agreed; the app still speaks the temporary one until M9, see 4.1).
+> `docs/PROTOCOL.md` (protocol v1, agreed 6 Dec 2026; spoken by the app, the simulator and BoatLink).
 
 ## 1. Goal and scope
 
@@ -159,7 +159,6 @@ npm (`@fontsource`) and are bundled, so they also work without internet.
 |---|---|---|
 | Backend | Python 3.11+ (dev PC: 3.13), FastAPI, uvicorn | decided |
 | Bluetooth LE | bleak | decided |
-| Wired test link | pyserial | decided |
 | Frontend | TypeScript, built with Vite | decided |
 | Map | Leaflet 1.9 + online OSM tiles | decided |
 | Frontend tests | Vitest (+ jsdom for DOM tests) | decided, see 3.1 |
@@ -168,8 +167,7 @@ npm (`@fontsource`) and are bundled, so they also work without internet.
 | Run data format | JSON Lines | decided, see 4.5 |
 | Packaging | PyInstaller | decided |
 | Firmware | PlatformIO, Arduino framework (`firmware/`) | decided |
-| Test board (wired) | Wemos D1 mini clone (ESP8266, same as the sensor rig). No Bluetooth | decided |
-| Test board (BLE) | an ESP32-S3 dev board (bought; exact module still to check, section 9) | decided |
+| Test board | ESP32-S3-DevKitC clone, N16R8 module (Bluetooth LE). The wired D1 mini link was dropped (4.7) | decided |
 | Final board | Arduino Nano ESP32 (ESP32-S3), Bluetooth LE | decided |
 
 ### 3.1 Why Vitest
@@ -205,7 +203,7 @@ ever needed, go in `%LOCALAPPDATA%\BoatCompanion\`. Tests always use a temporary
 ### 3.3 Session log format
 
 One file per backend start, like the sensor rig's console log. A few `#` header lines (app
-version, protocol, **which link: sim / serial / ble**, column names), then one line per event:
+version, protocol, **which link: sim / ble**, column names), then one line per event:
 
 ```
 <PC time, UTC ISO 8601>  TAB  <sample label>  TAB  <kind>  TAB  <text>
@@ -226,7 +224,7 @@ is as simple to use as BacteriaSensor (one header, `begin` / `update`, plain C) 
 BacteriaSensor directly. `docs/PROTOCOL.md` is v1 (`proto` = 1), agreed after three rounds of
 proposals. Its main decisions:
 
-- Nordic UART Service over BLE (USB serial for bench tests); one JSON line per message, ASCII,
+- Nordic UART Service over BLE (no wired link, 4.7); one JSON line per message, ASCII,
   at most 768 bytes boat → app and 256 bytes app → boat; routes and run files in chunks with
   length and CRC-32.
 - The safety rules live in BoatLink, not in the boat code: the boat code drives only while
@@ -431,6 +429,48 @@ header (`BoatLink.h`: settings, then every function with a comment), `boatlink_b
   shape + colour = the boat's answer (as the badges elsewhere), with a tooltip of its values.
   Exports are also written into the run's folder; "Open folder" shows it.
 - The bacteria overlay (dots + heat map) is described in 4.6.
+- Download pieces: every piece but the last must be exactly 300 bytes (PROTOCOL.md 10.4). A
+  piece of another length lost bytes on the way: it is dropped and asked for again; a wrong
+  total length drops only the last piece. Only a CRC mismatch with full pieces starts over.
+
+### 4.11 Online demo (`server/`, decided 14 Dec 2026)
+
+- For people without the boat (the teacher): the same app on a free web host, started with
+  `python -m app --demo`: simulated boat only, all interfaces, port from `$PORT`, pages from
+  its own address accepted (same-site Origin check), no "Open folder", SD imports up to 5 MB.
+  The top bar says ONLINE DEMO. No separate copy of the code: a demo can never drift from the app.
+- Hosting: Render, free plan, Docker (`server/Dockerfile`, `render.yaml`). It sleeps after
+  15 idle minutes (about a minute to wake) and loses its data on every restart: fine for a demo.
+- One shared simulated boat, no login: anyone with the link drives the same boat. Acceptable
+  for a demo of a simulator; it can never reach hardware.
+
+### 4.12 Sensor chart scale
+
+- Like the bench rig's fs / fs/2 / fs/4 / fs/8: the chart's top can be full scale down to
+  1/256, or "fit largest bar" (rounded up to 1, 2, 5 × 10ⁿ), with an optional log scale.
+  Display only (an allowed scaling): the axis is labelled in counts, bars above the top are
+  clipped with an arrow, the table and tooltips keep the raw counts. Kept in localStorage.
+
+### 4.13 Boat settings (`b_set` / `b_cfg`, decided 15 Dec 2026)
+
+- A few whole-number settings the boat code declares (`boatlink_add_setting`) and the app may
+  change while connected, also on a mission (PROTOCOL.md 5.4). The boat reports them with
+  their ranges (`b_cfg`); the app only offers the names the boat reported and shows the
+  boat's values, never what it sent. Optional, so `proto` stays 1. Kept until restart.
+- The simulator has one: `smp_m` (a sample every N metres, default 45). Its samples are now
+  distance-based, like the bench demo.
+
+### 4.14 Bench demo firmware (`bench_firmware/`, decided 15 Dec 2026)
+
+- A separate PlatformIO project for the Nano ESP32 with the boat's real parts on a bench:
+  BoatLink, bacteria sensor, motors (L298N, differential steering), turbidity, compass, IMU,
+  GPS time. Only the position is simulated (`lib/DemoNav`): at the route's start, turn on the
+  spot, drive at 3 m/s, sample every `smp_m` metres, disarm at the end point.
+- Honest about it: notes "bench demo: simulated GPS position" on connect and at start.
+  Settings `motor_pct` (50), `smp_m` (10). Turbidity only on Serial (every 1 s), not sent to
+  the app: notes would flood the logs (as telemetry it would need a protocol change).
+- Uses `../firmware/lib`, so the protocol code is the same as the boat's. A starting point for
+  the real boat code (swap DemoNav's position / heading for the GPS / compass).
 
 ## 5. Route file (GeoJSON, draft)
 
@@ -465,6 +505,8 @@ export writes start, waypoints and end as a route.
 | M10 | BoatLink library (boat side of protocol v1) + bench sketch on the ESP32-S3 dev board, PC unit tests; no wired link (4.7) | ESP32-S3 (built and unit-tested; hardware test by the user) |
 | M11 | `boat_link/ble` (bleak), `--ble` | ESP32-S3 (tested with a fake client; real link test by the user) |
 | M12 | Stretch: bacteria map overlay | no (done, demonstration) |
+| M13 | Online demo (`--demo`, Docker, Render) and the sensor chart scale | no (done; deployment by the user) |
+| M14 | Boat settings (`b_set` / `b_cfg`) in the protocol, BoatLink, simulator and app; bench demo firmware (`bench_firmware/`, Nano ESP32, simulated GPS) | Nano ESP32 (built and unit-tested; wiring and hardware test by the user) |
 
 The executable (M8) can move earlier if a demo needs it.
 

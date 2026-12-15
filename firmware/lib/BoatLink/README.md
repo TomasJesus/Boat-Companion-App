@@ -64,6 +64,20 @@ void loop() {
 
 A full example with sampling is in `examples/boat_main.cpp`.
 
+### Boat settings the app may change
+
+Whole numbers the app shows in a "Boat settings" box and may change while connected, also on
+a mission (PROTOCOL.md 5.4). Declare them in `setup()` before `boatlink_begin()`, read them
+where you use them:
+
+```cpp
+boatlink_add_setting("motor_pct", 0, 100, 50);   // name (a-z 0-9 _, unit at the end), min, max, value
+...
+int pct = boatlink_setting("motor_pct");          // the app may have changed it
+```
+
+At most 8, kept until restart. `bench_firmware/` (the bench demo) uses three.
+
 ## The rules (BoatLink keeps them)
 
 - The boat starts up **disarmed** and may only drive while `boatlink_may_drive()` is true

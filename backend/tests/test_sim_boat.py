@@ -83,7 +83,7 @@ def test_sends_nothing_until_the_app_says_hello():
     ack = boat.command(p.HELLO)
     assert ack["ok"]
     types = [m["t"] for m in boat.sent]
-    assert types == [p.ACK, p.HELLO, p.TEL, p.SENSOR, p.CAL]  # the answer first, then what it caused
+    assert types == [p.ACK, p.HELLO, p.TEL, p.SENSOR, p.CAL, p.B_CFG]  # the answer first, then what it caused
     hello = boat.sent[1]
     assert {k: hello[k] for k in ("proto", "fw", "board", "boat", "key")} == {
         "proto": 1, "fw": "sim-3", "board": "sim", "boat": "sim-boat", "key": True}
@@ -98,6 +98,7 @@ def test_locked_until_signed_in():
     boat.command(p.HELLO)
     assert boat.command(p.ARM)["why"] == p.WHY_LOCKED
     assert boat.command(p.S_LED, led="blue", pct=50)["why"] == p.WHY_LOCKED
+    assert boat.command(p.B_SET, smp_m=10)["why"] == p.WHY_LOCKED
     for cmd in (p.PING, p.RUNS, p.S_GET):  # reading is allowed
         assert boat.command(cmd)["ok"], cmd
     assert boat.command(p.TIME, utc=1_764_870_000_000)["ok"]
@@ -281,12 +282,12 @@ def test_drives_the_route_then_disarms_itself_at_the_end(ready):
     assert (tel["arm"], tel["mode"], tel["wp"], tel["spd"]) == (p.ARM_DISARMED, p.MODE_IDLE, -1, 0)
     assert geo.distance((ready.lat, ready.lon), route["end"]) < 1.0
     assert ready.events()[-1] == p.EV_MISSION_DONE
-    assert tel["smp"] >= 4  # a sample every 30 s
+    assert tel["smp"] >= 4  # a sample every 45 m
 
 
 def test_stands_still_while_sampling(ready):
     ready.command(p.START)
-    ready.run_seconds(30)  # the first sample starts
+    ready.run_seconds(31)  # the first sample starts (45 m)
     assert ready.sensor.busy
     where = (ready.lat, ready.lon)
     ready.run_seconds(1)
@@ -494,3 +495,25 @@ def test_leaving_the_geofence_stops_the_boat():
     assert boat.events()[-1] == p.EV_FENCE
     x, y = geo.to_xy((boat.lat, boat.lon), ref)
     assert 15 < x < 30 and 15 < y < 30  # stopped right where it crossed the fence
+
+
+# ---- boat settings (PROTOCOL.md 5.4) ----
+
+def test_boat_settings_are_reported_and_changed(boat):
+    assert boat.command(p.B_SET, smp_m=10, other=5)["ok"]  # unknown fields are ignored
+    cfg = [m for m in boat.sent if m["t"] == p.B_CFG][-1]
+    assert cfg == {"t": p.B_CFG, "set": {"smp_m": 10}, "min": {"smp_m": 1}, "max": {"smp_m": 1000}}
+    assert boat.settings["smp_m"] == 10
+
+
+@pytest.mark.parametrize("fields", [{}, {"other": 1}, {"smp_m": 0}, {"smp_m": 2.5}, {"smp_m": "10"}, {"smp_m": True}])
+def test_bad_boat_settings_change_nothing(boat, fields):
+    assert boat.command(p.B_SET, **fields)["why"] == p.WHY_BAD
+    assert boat.settings["smp_m"] == 45
+
+
+def test_boat_settings_may_change_on_a_mission(ready):
+    ready.command(p.START)
+    assert ready.command(p.B_SET, smp_m=20)["ok"]
+    ready.run_seconds(14)  # 21 m: the first sample at 20 m
+    assert ready.sensor.busy

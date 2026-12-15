@@ -11,6 +11,7 @@ import { emptyPlan, matchesBoatRoute, routeLength, sequence, toUpload } from "..
 import { armButton, uploadButton } from "../../state/rules";
 import type { AppState } from "../../state/store";
 import { NoFixBox } from "./nofix";
+import { BoatSettings } from "../../ui/boatsettings";
 
 // Cover-area patterns larger than this make the map editor slow. Not a protocol limit: the
 // boat takes any number of waypoints (PROTOCOL.md section 8).
@@ -72,8 +73,10 @@ export class PlanPanel {
   private armMsg = h("div", { class: "msg-line" });
   private arming = false;
   private noFix = new NoFixBox();
+  private settings: BoatSettings;
 
   constructor(private editor: Editor, private connection: Connection, private onSwitchView: () => void) {
+    this.settings = new BoatSettings(connection);
     this.nameInput = h("input", { class: "input", maxlength: 60, "aria-label": "Route name" });
     this.nameInput.addEventListener("change", () => {
       const name = this.nameInput.value.trim() || "Route";
@@ -139,7 +142,8 @@ export class PlanPanel {
           this.uploadMsg,
           h("div", { class: "grid2", style: "grid-template-columns: 1fr" }, this.armBtn),
           this.noFix.el,
-          this.armMsg)));
+          this.armMsg),
+        this.settings.el));
 
     editor.onChange(() => this.renderPlan());
     this.renderPlan();
@@ -314,6 +318,7 @@ export class PlanPanel {
     const arm = armButton(state, now, matches);
     setEnabled(this.armBtn, arm.enabled && !this.arming, this.arming ? "waiting for the boat" : arm.reason);
     this.noFix.render(state, now);
+    this.settings.render(state);
   }
 
   // ---------------------------------------------------------------- actions

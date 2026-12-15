@@ -1,0 +1,13 @@
+# Keeps the online demo's Docker build small (server/Dockerfile). Only backend/ and frontend/ are used.
+**/.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+frontend/dist
+desktop
+firmware
+docs
+SD logs
+.git
+.vscode
+.claude

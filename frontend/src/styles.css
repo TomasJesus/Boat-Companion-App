@@ -406,6 +406,9 @@ textarea.input { resize: vertical; font-family: var(--sans); }
 .channels .bar { stroke: #000; stroke-width: 1; }
 .channels .bar.saturated { stroke: var(--yellow); stroke-width: 2.5; }
 .channels .sat { fill: var(--yellow); font: 700 11px var(--edge); }
+.channels .clip { fill: #fff; stroke: #000; stroke-width: 1; }
+.caption .chart-scale { width: auto; font-size: 11px; padding: 0 4px; }
+.caption .chart-log { font: 700 11px var(--sans); color: var(--muted); margin: 0 4px; }
 .channels .hit { fill: transparent; }
 .channels .band:hover .hit { fill: rgba(255, 255, 255, 0.04); }
 .channels .empty { fill: var(--dim); font: 13px var(--sans); }
@@ -469,3 +472,8 @@ a.btn:hover { color: var(--text); }
 .heat-bar { height: 10px; border: 1px solid #000; }
 .heat-scale { display: flex; justify-content: space-between; font: 10px var(--mono); color: var(--muted); }
 .heat-img { image-rendering: auto; }
+
+/* Boat settings (ui/boatsettings.ts): label, number, unit per row */
+.settings .setting { gap: 6px; margin-bottom: 4px; }
+.settings .setting .input { width: 76px; text-align: right; }
+.settings .setting .unit { width: 14px; color: var(--muted); font-size: 11px; }

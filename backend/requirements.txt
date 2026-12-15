@@ -11,8 +11,6 @@ platformdirs==4.14.9
 
 # Bluetooth LE to the boat (boat_link/ble)
 bleak==3.1.0
-# Wired USB serial to the D1 mini test board (boat_link/serial, testing only)
-pyserial==3.5
 
 # Tests (httpx2 is needed by FastAPI's TestClient; pytest-asyncio for async tests)
 pytest==9.2.0

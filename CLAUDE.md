@@ -25,7 +25,7 @@ on the day of the demo and honesty about limits matter more than features, range
 
 - One way to run it: the **desktop executable** (PyInstaller bundle; large is fine). It starts
   the backend and opens the app in the default browser. Two processes (backend + browser) is
-  fine. There is no server deployment.
+  fine. The only server deployment is the online demo (`server/`), which runs the simulator only.
 - It is still built as a web app (Vite frontend, HTTP / WebSocket backend) because the UI is
   JavaScript; it only ever talks to `localhost`.
 - Firefox has no Web Bluetooth (Mozilla does not plan it), which is why Bluetooth lives in the
@@ -62,11 +62,17 @@ on the day of the demo and honesty about limits matter more than features, range
   disarmed, follows an uploaded route after arm + start, keeps going when the link drops,
   stops on E-stop, goes out of range now and then, answers sensor requests with canned data.
 - `desktop/` – packaging of the executable.
+- `server/` – the online demo (`python -m app --demo`: simulated boat only) as a Docker image
+  for Render's free plan (`render.yaml` in the root). See `server/README.md`, PLAN.md 4.11.
+- `bench_firmware/` – bench demo for the Nano ESP32 (boat propped up, real motors and sensors,
+  simulated GPS position): uses `firmware/lib`. See `bench_firmware/README.md`, PLAN.md 4.14.
 - `firmware/` – PlatformIO project for the microcontroller side of the link (see
   `firmware/CLAUDE.md`): the BoatLink library (boat side of the protocol, BLE) and a bench
   sketch, on an ESP32-S3-DevKitC (N16R8) clone. Bluetooth from the start, no wired link.
 - `docs/` – `PLAN.md` (design, decisions, milestones), `PROTOCOL.md` (app ↔ boat contract),
   `PROJECT.md` (background of the wider boat project, copied from the boat repo).
+  `docs/report/`: `REPORT_SOURCE.md` (everything for the semester report: how the code works,
+  the sensor's development record and all test data, generated 14 Dec 2026) + the bench data CSVs.
 
 ## Commands (fill in as they are created)
 - Backend dev: `cd backend && .venv\Scripts\python -m app --sim` (simulated boat, http://127.0.0.1:8765;
@@ -76,9 +82,13 @@ on the day of the demo and honesty about limits matter more than features, range
 - Frontend build: `cd frontend && npm run build`; the backend then serves the app itself.
 - Tests: `cd backend && .venv\Scripts\python -m pytest`, `cd frontend && npm test`.
 - Desktop build: see `desktop/README.md`.
+- Online demo: `python -m app --demo` (simulated boat, all interfaces, `$PORT`); deploy per
+  `server/README.md` (the user deploys; never deploy or push from here).
 - Real boat: `cd backend && .venv\Scripts\python -m app --ble` (Bluetooth: only when asked).
 - Firmware build: `cd firmware && pio run` (ESP32-S3 dev board) / `pio run -e nano_esp32`;
   tests `pio test -e native`. Upload only when asked.
+- Bench demo firmware: `cd bench_firmware && pio run` (Nano ESP32), tests `pio test -e native`.
+  Upload only when asked (the motors may move).
 
 ## Rules
 

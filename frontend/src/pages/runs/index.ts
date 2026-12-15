@@ -344,7 +344,8 @@ export class RunsPage implements Page {
 
     const exp = h("fieldset", { class: "group" }, h("legend", {}, "Export", help("Route, track and samples as GeoJSON / GPX; telemetry and samples as CSV, the boat's values unchanged. Each file is also saved in the run's folder.")),
       h("div", { class: "grid2" }, ...EXPORTS.map((x) => h("a", { class: "btn", href: api.exportUrl(m.id, x.kind), download: "" }, x.label))),
-      h("button", { class: "btn", type: "button", onclick: () => void api.openRunFolder(m.id).catch((e: Error) => this.showResult(`Folder not opened · ${e.message}`, false)) }, "Open folder"));
+      this.state.demo ? null // a server has no folder to show
+        : h("button", { class: "btn", type: "button", onclick: () => void api.openRunFolder(m.id).catch((e: Error) => this.showResult(`Folder not opened · ${e.message}`, false)) }, "Open folder"));
 
     const main = panel(`Run · ${runTitle(startOf(m))}`, null, checks, stats, ended);
     main.right.append(stateChip(m.complete));

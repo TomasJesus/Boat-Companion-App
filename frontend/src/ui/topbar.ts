@@ -90,6 +90,8 @@ export class TopBar {
   render(now: number): void {
     const state = this.state;
     this.simBadge.hidden = state.linkKind !== "sim";
+    setText(this.simBadge, state.demo ? "SIMULATED BOAT · ONLINE DEMO" : "SIMULATED BOAT");
+    this.simBadge.title = state.demo ? "Online demo: one simulated boat, shared by everyone who has this page open. Saved routes and runs are wiped when the server restarts." : "";
     const live = isLive(state, now);
     const age = telAge(state, now);
     const tel = state.tel;

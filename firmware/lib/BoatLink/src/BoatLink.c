@@ -17,6 +17,7 @@
 #include "internal/bl_route.h"
 #include "internal/bl_runs.h"
 #include "internal/bl_sensor.h"
+#include "internal/bl_settings.h"
 
 #define OUT_SIZE    8192         /* bytes waiting for Bluetooth */
 #define HOLD_SIZE   4096         /* messages a command causes, held until its ack is queued */
@@ -369,6 +370,7 @@ static const char *cmd_hello(void)
     if (bl_w_end(&w)) bl_send(buf);
     send_tel();
     bl_sensor_hello();
+    bl_settings_hello();
     return NULL;
 }
 
@@ -523,6 +525,7 @@ static const char *dispatch(const char *t, const cmd_t *c)
         return NULL;
     }
     if (strcmp(t, "run_get") == 0) return cmd_run_get(c);
+    if (strcmp(t, "b_set") == 0) return bl_settings_command(c->line, c->n);
     if (strcmp(t, "run_stop") == 0) {
         bl_runs_stop_download();
         return NULL;
@@ -665,6 +668,7 @@ void boatlink_update(void)
 
     bl_sensor_update();
     bl_runs_update();
+    bl_settings_update();
 
     now = bl_hw_uptime_ms();
     if (now >= next_tel_ms) {

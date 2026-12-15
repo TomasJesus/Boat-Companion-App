@@ -1,4 +1,4 @@
-// Live or stale? Telemetry comes about once a second; after STALE_AFTER_MS without any,
+// Live or stale? Telemetry comes every 0.5 s; after STALE_AFTER_MS without any,
 // values are greyed out with their age.
 
 import type { AppState } from "./store";

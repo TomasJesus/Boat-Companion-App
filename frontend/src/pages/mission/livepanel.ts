@@ -14,6 +14,7 @@ import { help } from "../../ui/help";
 import { saysBadge } from "../../ui/says";
 import type { Editor } from "./editor";
 import { NoFixBox } from "./nofix";
+import { BoatSettings } from "../../ui/boatsettings";
 
 export interface StartDetails {
   name: string;
@@ -89,6 +90,7 @@ export class LivePanel {
   private fix = readout("GPS");
   private sd = readout("SD CARD");
   private noFix = new NoFixBox();
+  private settings: BoatSettings;
   private position = h("div", { class: "note mono" });
   private armBtn: HTMLButtonElement;
   private startBtn: HTMLButtonElement;
@@ -103,6 +105,7 @@ export class LivePanel {
 
   constructor(private editor: Editor, private connection: Connection, onSwitchView: () => void, private openStart: () => void, simSpeed: HTMLElement) {
     this.band = h("div", { class: "band" }, this.armText, this.modeText, this.wpText);
+    this.settings = new BoatSettings(connection);
     this.armBtn = h("button", { class: "btn big arm", type: "button", onclick: () => void this.send(CMD_ARM, "Arm") }, "ARM");
     this.startBtn = h("button", { class: "btn big go", type: "button", onclick: () => this.openStart() }, "START…");
     this.disarmBtn = h("button", { class: "btn big stop", type: "button", onclick: () => void this.send(CMD_DISARM, "Disarm") }, "DISARM");
@@ -125,6 +128,7 @@ export class LivePanel {
           h("div", { class: "grid3" }, this.armBtn, this.startBtn, this.disarmBtn),
           this.noFix.el,
           this.cmdMsg),
+        this.settings.el,
         simSpeed,
         h("fieldset", { class: "group" },
           h("legend", {}, "Latest sample", help("The boat's newest answer. It samples on its own during a mission; details on the Sensor page.")),
@@ -196,6 +200,7 @@ export class LivePanel {
     const a = armButton(state, now, routeKnown);
     setEnabled(this.armBtn, a.enabled && !this.busy, a.reason);
     this.noFix.render(state, now);
+    this.settings.render(state);
     const st = startButton(state, now);
     setEnabled(this.startBtn, st.enabled, st.reason);
     const d = disarmButton(state);

@@ -1,0 +1,10 @@
+# Render blueprint for the online demo (server/README.md): the simulated boat only, free plan.
+services:
+  - type: web
+    name: boat-companion-demo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/status
+    autoDeploy: false   # deploy by hand from the Render dashboard

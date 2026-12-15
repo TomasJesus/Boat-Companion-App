@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, Response
@@ -37,6 +38,13 @@ def local_origins(port: int) -> set[str]:
         origins.add(f"http://127.0.0.1:{p}")
         origins.add(f"http://localhost:{p}")
     return origins
+
+
+def origin_ok(origin: str | None, host: str | None, allowed: set[str], same_site: bool) -> bool:
+    """No Origin (scripts, tests), one of our local pages, or (online demo) the page's own site."""
+    if origin is None or origin in allowed:
+        return True
+    return same_site and host is not None and urlsplit(origin).netloc == host
 
 
 LatLon = tuple[float, float]
@@ -86,15 +94,19 @@ def create_app(
     routes_dir: Path | None = None,
     runs_dir: Path | None = None,
     geocoder: Geocoder | None = None,
-    open_folder: Callable[[Path], None] = open_in_file_manager,
+    open_folder: Callable[[Path], None] | None = open_in_file_manager,
+    same_site: bool = False,
+    max_import_bytes: int = runs_store.MAX_IMPORT_BYTES,
 ) -> FastAPI:
+    """same_site (online demo): also accept pages from the site's own address, whatever it is.
+    open_folder None: no "open folder" (a server has no one at its screen)."""
     places = geocoder or Geocoder()
 
     def own_pages_only(request: Request) -> None:
         """For endpoints that act on the boat: refuse requests made by other web pages."""
         origin = request.headers.get("origin")
-        if origin is not None and origin not in allowed_origins:
-            hub.log.warn(f"refused {request.method} {request.url.path} from origin {origin[:100]}")
+        if not origin_ok(origin, request.headers.get("host"), allowed_origins, same_site):
+            hub.log.warn(f"refused {request.method} {request.url.path} from origin {(origin or '')[:100]}")
             raise HTTPException(status_code=403, detail="not from this app")
 
     @asynccontextmanager
@@ -191,7 +203,7 @@ def create_app(
     async def import_run(request: Request, name: str = "run.jsonl") -> dict[str, Any]:
         """A run file from the boat's SD card (the raw file as the request body)."""
         body = await request.body()
-        if len(body) > runs_store.MAX_IMPORT_BYTES:
+        if len(body) > max_import_bytes:
             raise HTTPException(status_code=413, detail="file too large for a run")
         try:
             meta = runs_store.import_sd(runs_folder(), name, body.decode("utf-8", errors="replace"))
@@ -218,6 +230,8 @@ def create_app(
     @app.post("/api/runs/{run_id}/open", dependencies=[Depends(own_pages_only)])
     def open_run_folder(run_id: str) -> dict[str, Any]:
         base, _ = run_or_404(run_id)
+        if open_folder is None:
+            raise HTTPException(status_code=404, detail="not available in the online demo")
         open_folder(base)
         return {"folder": str(base)}
 
@@ -274,8 +288,8 @@ def create_app(
     @app.websocket("/ws")
     async def live(websocket: WebSocket) -> None:
         origin = websocket.headers.get("origin")
-        if origin is not None and origin not in allowed_origins:
-            hub.log.warn(f"refused a WebSocket from origin {origin[:100]}")
+        if not origin_ok(origin, websocket.headers.get("host"), allowed_origins, same_site):
+            hub.log.warn(f"refused a WebSocket from origin {(origin or '')[:100]}")
             await websocket.close(code=1008)  # policy violation
             return
 

@@ -268,3 +268,30 @@ async def test_notes_and_labels_reach_the_log_and_every_page(running):
 
 async def test_status_says_since_when_the_link_is_up(running):
     assert isinstance(running.status()["link"]["since_ms"], int)
+
+
+async def test_boat_settings_are_kept_and_only_known_ones_are_sent(running):
+    cfg = running.status()["boat"]["cfg"]
+    assert cfg["set"] == {"smp_m": 45}  # sent with the boat's hello
+    queue = running.subscribe()
+    drain(queue)
+    reply = await running.handle_client_message(
+        {"kind": "cmd", "t": p.B_SET, "args": {"smp_m": 20, "id": 99, "x": 1, "y": True}})
+    assert reply["kind"] == "cmd_sent"
+    await settle()
+    tx = next(e for e in drain(queue) if e["kind"] == "tx")
+    assert tx["msg"] == {"t": p.B_SET, "id": reply["id"], "smp_m": 20}
+    assert running.status()["boat"]["cfg"]["set"] == {"smp_m": 20}
+
+    for args in ({"x": 1}, {"smp_m": "20"}, {"smp_m": True}, {}):
+        reply = await running.handle_client_message({"kind": "cmd", "t": p.B_SET, "args": args})
+        assert reply["kind"] == "cmd_failed"
+
+
+async def test_boat_settings_are_forgotten_when_the_link_drops(running):
+    assert running.status()["boat"]["cfg"] is not None
+    running.link.set_in_range(False)
+    await wait_until(lambda: not running.link.connected)
+    assert running.status()["boat"]["cfg"] is None
+    reply = await running.handle_client_message({"kind": "cmd", "t": p.B_SET, "args": {"smp_m": 5}})
+    assert reply["kind"] == "cmd_failed"

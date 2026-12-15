@@ -20,7 +20,9 @@ export const CMD_S_GET = "s_get";
 export type SensorCommand = typeof CMD_S_LED | typeof CMD_S_READ | typeof CMD_S_TEST | typeof CMD_S_CAL | typeof CMD_S_STOP | typeof CMD_S_SET | typeof CMD_S_GET;
 // Runs (PROTOCOL.md section 10.4): the backend joins the boat's list. Downloads go over REST.
 export const CMD_RUNS = "runs";
-export type Command = typeof CMD_ARM | typeof CMD_START | typeof CMD_DISARM | typeof CMD_ESTOP | "ping" | SensorCommand | typeof CMD_RUNS;
+// Boat settings (PROTOCOL.md 5.4): args name: whole number, for names in the boat's b_cfg.
+export const CMD_B_SET = "b_set";
+export type Command = typeof CMD_ARM | typeof CMD_START | typeof CMD_DISARM | typeof CMD_ESTOP | "ping" | SensorCommand | typeof CMD_RUNS | typeof CMD_B_SET;
 
 // ---- boat -> app ----
 export const MSG_HELLO = "hello";
@@ -33,6 +35,7 @@ export const MSG_SRUN = "srun";
 export const MSG_SAMPLE = "sample";
 export const MSG_CALPT = "calpt";
 export const MSG_CAL = "cal";
+export const MSG_B_CFG = "b_cfg";
 
 export const ARM_ARMED = "armed";
 export const ARM_DISARMED = "disarmed";
@@ -90,6 +93,19 @@ export interface Hello extends BoatMessage {
   boot?: number; // a new value means the boat restarted
   up?: number; // seconds since start-up
   key?: boolean;
+}
+
+/** The boat code's settings the app may change (PROTOCOL.md 5.4): name -> whole number. */
+export interface BoatCfg extends BoatMessage {
+  t: "b_cfg";
+  set: Record<string, number>;
+  min: Record<string, number>;
+  max: Record<string, number>;
+}
+
+export function isBoatCfg(msg: BoatMessage | null | undefined): msg is BoatCfg {
+  const obj = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
+  return !!msg && msg.t === MSG_B_CFG && obj(msg.set) && obj(msg.min) && obj(msg.max);
 }
 
 export interface Ack extends BoatMessage {

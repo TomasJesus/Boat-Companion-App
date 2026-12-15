@@ -11,18 +11,24 @@ the boat repo and includes BoatLink like it includes BacteriaSensor). See docs/P
 - `lib/BoatLink/`: `src/BoatLink.h` (settings + API, the only file the boat code needs),
   `src/BoatLink.c` (core: lines, session, commands, modes, telemetry, time),
   `src/internal/`: `bl_route` (route upload, checks, flash, geofence), `bl_runs` (SD card:
-  run files, index, runs list, downloads), `bl_sensor` (BacteriaSensor for the app), `bl_json`,
+  run files, index, runs list, downloads), `bl_sensor` (BacteriaSensor for the app),
+  `bl_settings` (boat settings `b_set` / `b_cfg`, PROTOCOL.md 5.4), `bl_json`,
   `bl_crypto` (CRC-32, HMAC-SHA256), `bl_hw.h` (portable board interface) and
   `bl_hw_arduino.cpp` (the ONLY file with Arduino / ESP-IDF calls: BLEStream, SD, LittleFS).
 - `src/main.cpp`: bench sketch: fake GPS from the serial console, buttons, no motors.
 - `test/test_boatlink/`: unity tests on the PC with a fake board (`fake_hw.c`: in-memory
-  Bluetooth, SD, flash, clock; sensor not connected). The session tests run in order.
+  Bluetooth, SD, flash, clock; sensor not connected). The session tests run in order
+  (34 test cases, fw `boatlink-1.1`).
+- The bench demo with motors and a simulated GPS is a separate project, `../bench_firmware/`
+  (Nano ESP32). It uses this `lib/` folder: a change here changes the demo too.
 
 ## Boards
 - `esp32s3_devkitc` (default): ESP32-S3-DevKitC-1 clone, N16R8 module. Bench board. Pins in
   `platformio.ini` (sensor SDA 8 / SCL 9, LEDs blue 4 / amber 5, SD CS 39 / MOSI 40 / CLK 41 /
   MISO 42, buttons 6 / 7 / 15). GPIO35-37 are taken by the octal PSRAM.
-- `nano_esp32`: Arduino Nano ESP32, pins as in PROTOCOL.md 10.1. Builds; not tested.
+- `nano_esp32`: Arduino Nano ESP32, pins as in PROTOCOL.md 10.1. Builds; not tested. Its LED
+  pins are still the library defaults (D5 / D6); the boat's wiring of 15 Dec is in
+  `../bench_firmware/platformio.ini` (LEDs A0 / A1, motors on D2-D5).
 - The D1 mini env was removed: no Bluetooth, and the wired link was dropped (PLAN.md 4.7).
 
 ## Commands (run in this folder)

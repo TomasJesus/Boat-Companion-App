@@ -10,6 +10,10 @@
   For your own checks always pass `--data-dir <scratchpad>` so no test logs land in Documents.
 - Real boat: `.venv\Scripts\python -m app --ble` (`--ble-name NAME`, default `Sentinel`, or
   `--ble-address ADDR`). It scans for and connects to Bluetooth devices, so **only when asked**.
+- Online demo: `.venv\Scripts\python -m app --demo` (simulated boat only, listens on all
+  interfaces, port from `$PORT`, same-site Origin accepted, no "open folder"; server/README.md).
+  It binds 0.0.0.0, which can raise a Windows firewall prompt: for local checks run it with
+  `app.__main__.DEMO_HOST` patched to 127.0.0.1.
 - No wired link (PLAN.md 4.7).
 - Tests: `.venv\Scripts\python -m pytest` (simulator only, never real hardware).
 
@@ -19,7 +23,7 @@
 - `app/`: `__main__.py` (command line, uvicorn on 127.0.0.1), `launch.py` (desktop start:
   bundled frontend, port choice, browser), `paths.py` (data folder),
   `session_log.py`, `hub.py` (link <-> log <-> browsers, command ids, auto-reconnect, E-stop
-  re-send, route upload, the session with the boat: `hello` → `auth` → `time`, retried while
+  re-send, route upload, boat settings (keeps the last `b_cfg`, sends only known names), the session with the boat: `hello` → `auth` → `time`, retried while
   the boat does not answer; the browser envelope format is documented at its top), `server.py`
   (FastAPI: `/api/status`, `/ws`, `POST /api/route/upload`, `POST /api/sim/range`, `POST /api/sim/speed`,
   `POST /api/sim/boat` (GPS fix / SD card on or off), saved
@@ -41,7 +45,8 @@
 - `sim/boat.py`: `SimBoat`, the simulated boat. Lines in, lines out: session (nonce, key,
   remembered acks), states, arm / start / disarm / E-stop rules and refusals (incl. `no_fix`,
   `no_sd`, arm without fix), route upload, drives straight legs, disarms at the end, stops on
-  a geofence breach or lost GPS, heads for the end without an SD card, stands still to sample.
+  a geofence breach or lost GPS, heads for the end without an SD card, stands still to sample
+  every `smp_m` metres (a boat setting, `b_set` / `b_cfg`, PROTOCOL.md 5.4; default 45).
   `set_gps` / `set_sd` for tests. `sim/sensor.py`: `SimSensor`, canned sensor data in the v1
   shapes (BacteriaSensor structs; jobs follow sim time).
   `sim/runs.py`: `SimRun`, the simulated SD card (every mission recorded, sent in chunks).
@@ -55,13 +60,13 @@
   changing the hub.
 
 ## Rules
-- `ble`, `serial` and `sim` share one interface. The rest of the app must not know which it has.
+- `ble` and `sim` share one interface. The rest of the app must not know which it has.
 - Bluetooth I/O never blocks the event loop (async only).
 - Protocol names (message types, fields, commands) live in one module, taken from docs/PROTOCOL.md.
 - Bad or unknown messages go to the log and never crash the app.
 - Anything that can act on the boat (WebSocket, later POST endpoints) checks the `Origin`
-  header against our own pages (`server.local_origins`): any website open in the browser can
-  reach localhost.
+  header against our own pages (`server.local_origins`; in `--demo` also the site's own
+  address, `server.origin_ok`): any website open in the browser can reach localhost.
 - Reconnecting never sends a command. Nothing arms or starts except an explicit user action.
 - The session log writes every message to and from the boat unchanged, flushed per line.
 - The simulator imitates behaviour; it does not reimplement navigation or detection.

@@ -1,4 +1,4 @@
-"""The interface every boat link implements (sim, later serial and ble).
+"""The interface every boat link implements (sim and ble).
 
 The rest of the backend only ever talks to a BoatLink, so it never knows which one it has.
 A link reports what happens as events, delivered to listeners in the order they happen:

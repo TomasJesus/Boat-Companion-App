@@ -19,11 +19,12 @@
   GeoJSON / GPX.
 - `src/ui/`: `dom.ts` (`h()` element builder, no framework), `help.ts` ("?" tips, float on
   `<body>`), `menu.ts` (right-click menu), `splitter.ts`, `tile.ts` (instrument tile),
-  `says.ts` (the boat's answer as a badge), `panes.ts` (resizable side columns), top bar with
+  `says.ts` (the boat's answer as a badge), `panes.ts` (resizable side columns),
+  `boatsettings.ts` (the boat's settings box in Plan / Live: only what `b_cfg` reports), top bar with
   E-STOP, status bar, number formatting.
 - `src/pages/`: `mission/` (map, place search, Plan / Live panels, waypoint table, Start
   dialog), `telemetry/` (state tiles, link, notes / label, log view), `sensor/` (commands,
-  channel chart, calibration grid), `runs/` (stored runs, the boat's list with download /
+  channel chart with a display scale (`scale.ts`: full scale … 1/256, fit, log), calibration grid), `runs/` (stored runs, the boat's list with download /
   resume, SD import, run map with the boat's sample dots and the heat map (`heatmap.ts`,
   a labelled visualisation), completeness, exports).
 - Tests sit next to the code (`*.test.ts`); shared test data in `src/test/fixtures.ts`.

@@ -13,9 +13,11 @@ import {
   MODE_MISSION,
   MSG_EVENT,
   MSG_HELLO,
+  isBoatCfg,
   isTelemetry,
   runsList,
   telPos,
+  type BoatCfg,
   type BoatRunInfo,
   type Hello,
   type LatLon,
@@ -33,7 +35,8 @@ export interface LogLine {
 
 export interface AppState {
   socket: SocketState; // browser <-> backend
-  linkKind: string | null; // "sim", later "serial" / "ble"
+  linkKind: string | null; // "sim" or "ble"
+  demo: boolean; // the online demo: simulated boat on a shared server
   linkConnected: boolean; // backend <-> boat
   linkText: string;
   linkSincePcMs: number | null; // when the link last came up
@@ -47,6 +50,7 @@ export interface AppState {
   proto: number | null;
   hello: Hello | null;
   tel: Telemetry | null;
+  boatCfg: BoatCfg | null; // the boat code's settings (b_cfg); null without a link or settings
   telPcMs: number | null; // when the last telemetry arrived (backend clock, ms)
   estop: EstopInfo;
   upload: UploadInfo | null;
@@ -70,6 +74,7 @@ export function initialState(): AppState {
   return {
     socket: "connecting",
     linkKind: null,
+    demo: false,
     linkConnected: false,
     linkText: "",
     linkSincePcMs: null,
@@ -83,6 +88,7 @@ export function initialState(): AppState {
     proto: null,
     hello: null,
     tel: null,
+    boatCfg: null,
     telPcMs: null,
     estop: { state: "idle", id: null, attempts: 0, since_ms: null },
     upload: null,
@@ -118,6 +124,7 @@ export function reduce(state: AppState, env: Envelope): AppState {
       return {
         ...state,
         linkKind: env.link.kind,
+        demo: env.demo === true,
         linkConnected: env.link.connected,
         linkText: env.link.description,
         linkSincePcMs: env.link.since_ms ?? null,
@@ -133,6 +140,7 @@ export function reduce(state: AppState, env: Envelope): AppState {
         proto: env.proto,
         hello: env.boat.hello,
         tel: env.boat.tel,
+        boatCfg: isBoatCfg(env.boat.cfg) ? env.boat.cfg : null,
         telPcMs: env.boat.tel_pc_ms,
         estop: env.estop,
         upload: env.upload,
@@ -158,6 +166,8 @@ export function reduce(state: AppState, env: Envelope): AppState {
         }
       } else if (msg.t === MSG_HELLO) {
         next.hello = msg as Hello;
+      } else if (isBoatCfg(msg)) {
+        next.boatCfg = msg;
       } else if (msg.t === MSG_EVENT && msg.what === EV_STARTED) {
         // A new mission: a new track, starting where the boat is now.
         next.missionStartPcMs = env.pc_ms;
@@ -180,6 +190,7 @@ export function reduce(state: AppState, env: Envelope): AppState {
         linkConnected: env.connected,
         linkText: env.text,
         linkSincePcMs: env.connected ? env.pc_ms : null,
+        boatCfg: env.connected ? state.boatCfg : null, // the boat reports them again after hello
         messages: addLine(state, { pcMs: env.pc_ms, kind: "INFO", text: (env.connected ? "connected: " : "disconnected: ") + env.text }),
       };
     case "link_error":

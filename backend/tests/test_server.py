@@ -121,3 +121,39 @@ def test_sim_range_endpoint(client):
     assert status["link"]["connected"] is False
     assert status["link"]["sim"]["in_range"] is False
     client.post("/api/sim/range", json={"in_range": True})
+
+
+# ---- online demo (python -m app --demo, server/README.md) ----
+
+def test_origin_rule():
+    from app.server import origin_ok
+    ours = local_origins(PORT)
+    assert origin_ok(None, "x", ours, False)  # scripts and tests send no Origin
+    assert origin_ok(f"http://127.0.0.1:{PORT}", "x", ours, False)
+    assert not origin_ok("https://boat.onrender.com", "boat.onrender.com", ours, False)
+    assert origin_ok("https://boat.onrender.com", "boat.onrender.com", ours, True)  # the demo's own site
+    assert not origin_ok("https://evil.example", "boat.onrender.com", ours, True)
+
+
+@pytest.fixture
+def demo(hub):
+    hub.demo = True
+    app = create_app(hub, allowed_origins=local_origins(PORT), frontend_dir=None, open_folder=None,
+                     same_site=True, max_import_bytes=1000)
+    with TestClient(app) as c:  # host "testserver", as the test client's WebSockets use
+        yield c
+
+
+def test_demo_accepts_its_own_site_only(demo):
+    assert demo.get("/api/status").json()["demo"] is True
+    with demo.websocket_connect("/ws", headers={"origin": "https://testserver"}) as ws:
+        assert ws.receive_json()["kind"] == "status"
+    with pytest.raises(WebSocketDisconnect):
+        with demo.websocket_connect("/ws", headers={"origin": "https://evil.example"}) as ws:
+            ws.receive_json()
+
+
+def test_demo_has_no_open_folder_and_small_imports(demo):
+    big = demo.post("/api/runs/import?name=x.jsonl", content=b"x" * 2000)
+    assert big.status_code == 413
+    assert demo.post("/api/runs/r1/open").status_code == 404

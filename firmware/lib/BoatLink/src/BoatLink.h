@@ -91,9 +91,11 @@
  *  2. FIXED SETTINGS  -  normally leave these alone
  * =========================================================================================== */
 
-#define BOATLINK_FW            "boatlink-1.0"
+#define BOATLINK_FW            "boatlink-1.1"
 #define BOATLINK_PROTO         1
 #define BOATLINK_TEL_MS        500     /* telemetry period (PROTOCOL.md 6.1) */
+#define BOATLINK_SETTINGS_MAX  8       /* boat settings the app may change (PROTOCOL.md 5.4) */
+#define BOATLINK_SETTING_NAME  12      /* longest setting name */
 #define BOATLINK_FIX_LOST_MS   3000    /* no boatlink_set_position(..., true) for this long: no fix */
 
 #ifdef __cplusplus
@@ -202,6 +204,17 @@ void boatlink_note(const char *text);
 
 /* Protocol time: ms since 1970 UTC once known (GPS or the app), else ms since start-up. */
 uint64_t boatlink_time_ms(void);
+
+/* ---- Boat settings the app may change (PROTOCOL.md 5.4) ---- */
+
+/* Declare a setting (normally in setup()), e.g. boatlink_add_setting("motor_pct", 0, 100, 50).
+   Name: 1-12 of a-z 0-9 _, ending in its unit (_pct, _m, _s). Whole numbers, min..max.
+   At most BOATLINK_SETTINGS_MAX. Kept until restart. False if the name or values are bad. */
+bool boatlink_add_setting(const char *name, int32_t min, int32_t max, int32_t value);
+
+/* The setting's current value (the app may change it at any time, also on a mission);
+   0 for an unknown name. Read it where you use it. */
+int32_t boatlink_setting(const char *name);
 
 #ifdef __cplusplus
 }

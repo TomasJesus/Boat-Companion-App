@@ -5,6 +5,7 @@
  *   bl_route.c    route upload, checks, storage in flash, the geofence
  *   bl_runs.c     the SD card: run files, the index, the runs list, downloads
  *   bl_sensor.c   the bacteria sensor (BacteriaSensor) for the app
+ *   bl_settings.c boat settings the app may change (b_set, b_cfg)
  *   bl_json.c     reading / writing JSON lines;  bl_crypto.c  CRC-32 and HMAC
  */
 #ifndef BL_CORE_H

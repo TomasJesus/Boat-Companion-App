@@ -8,7 +8,8 @@
 > The app and its simulator speak this protocol (milestone M9). The boat side is the BoatLink
 > library in `firmware/lib/BoatLink/` (M10 / M11, section 12). 7 Dec 2026: the wired USB
 > serial link was dropped (Bluetooth LE only) and the ESP32-S3 dev board pins were added
-> (section 10.1); no message changed.
+> (section 10.1); no message changed. 15 Dec 2026: boat settings added (`b_set`, `b_cfg`,
+> section 5.4); optional, so `proto` stays 1.
 
 The boat side is one C library, **BoatLink**, that the boat firmware includes, like
 BacteriaSensor: one header, `boatlink_begin()` in `setup()`, `boatlink_update()` in every
@@ -132,7 +133,7 @@ other message the command causes:
 
 | `t` | Fields | What the boat does |
 |---|---|---|
-| `hello` | | starts a new session (section 4); answers `ack`, then `hello`, `tel`, `sensor`, `cal` |
+| `hello` | | starts a new session (section 4); answers `ack`, then `hello`, `tel`, `sensor`, `cal` (and `b_cfg` when the boat has settings, section 5.4) |
 | `auth` | `mac` | signs the session in (section 4). Refused: `bad_key`, `bad` |
 | `ping` | | nothing (a link check) |
 | `time` | `utc` (ms since 1970, UTC) | sets its clock, unless it has GPS time |
@@ -153,6 +154,7 @@ other message the command causes:
 | `s_stop` | | stops a test (no result) or a calibration (the old one stays): `bacteria_stop` |
 | `s_set` | `gain` (index 0–10) and / or `pct` (test LED power 10–100) | `bacteria_set_gain` / `bacteria_set_test_power`, kept until restart |
 | `s_get` | | `sensor`, every `calpt` (about 10 per second), then `cal` |
+| `b_set` | one or more boat settings, `name: value` (section 5.4) | sets them, then sends `b_cfg`. Refused: `bad` (no known setting in it, or a value that is not a whole number in its range: nothing is changed) |
 
 Sensor commands other than `s_get` are refused with `armed` while the boat is armed, `busy`
 when BacteriaSensor refuses (a test or calibration runs; `s_stop` still works) and
@@ -196,6 +198,27 @@ The boat does not record who asked; the app's session log has its own `s_test` l
 `no_fix_ok` skips only the fix. With a fix, the geofence is checked as usual; without one it
 is checked as soon as a fix comes during the mission. The SD card is needed either way.
 
+### 5.4 Boat settings (`b_set`, `b_cfg`)
+
+Settings of the **boat code** that the app may change, e.g. the motor power or how often to
+sample. The boat code declares them (`boatlink_add_setting`, section 12); BoatLink checks and
+stores them and tells the app. The app draws its controls from `b_cfg`, so a new setting needs
+no change in the app.
+
+```json
+{"t":"b_set","id":21,"motor_pct":40}
+{"t":"b_cfg","set":{"motor_pct":40,"smp_m":10},"min":{"motor_pct":0,"smp_m":1},"max":{"motor_pct":100,"smp_m":500}}
+```
+
+- Names: 1–12 characters `a`–`z`, `0`–`9`, `_`, ending in their unit where there is one
+  (`_pct` percent, `_m` metres, `_s` seconds). Values: whole numbers (32 bit). At most 8.
+- `b_cfg` is sent after `hello` (after `cal`), after every accepted `b_set` and when the boat
+  code adds a setting while an app is connected. A boat without settings never sends it.
+- `b_set` needs the session to be signed in (section 4). It is allowed while armed: the boat
+  code decides what a change means on a mission. All values are checked first; one bad value
+  refuses the whole command. Fields it does not know are ignored, like everywhere else.
+- Settings are kept until the boat restarts; then the boat code's defaults apply.
+
 ## 6. Messages (boat → app)
 
 | `t` | When | Fields |
@@ -207,6 +230,7 @@ is checked as soon as a fix comes during the mission. The SD card is needed eith
 | `error` | a line could not be used | `why` (`bad_json`, `no_type`, `no_id`, `too_long`), `text` (the first 40 characters of the line) |
 | `sensor`, `reading`, `srun`, `sample`, `cal`, `calpt` | section 9 | |
 | `runs`, `run_chunk`, `run_end` | section 10.4 | |
+| `b_cfg` | section 5.4 | `set`, `min`, `max`: objects `name: value` |
 
 ### 6.1 `tel`
 
@@ -518,6 +542,8 @@ void loop() {
 ```
 
 Also: `boatlink_mode()`, `boatlink_connected()`, `boatlink_stop("why")` (the boat's own stop:
-switch, GPS lost, …), `boatlink_note("text")` (an event in the run log and the app). Rules
+switch, GPS lost, …), `boatlink_note("text")` (an event in the run log and the app),
+`boatlink_add_setting("motor_pct", 0, 100, 50)` in `setup()` and `boatlink_setting("motor_pct")`
+in `loop()` (boat settings the app may change, section 5.4). Rules
 for the boat code: keep `loop()` fast (well under 50 ms; no blocking BacteriaSensor calls on a
 mission), and turn the motors off the moment `boatlink_may_drive()` is false.

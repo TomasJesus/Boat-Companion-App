@@ -31,8 +31,19 @@ import { Tile } from "../../ui/tile";
 import type { Page } from "../page";
 import { CalGrid } from "./calgrid";
 import { ChannelChart } from "./chart";
+import { DEFAULT_SCALE, SCALES } from "./scale";
 
 const LED_NAMES = { blue: "Blue", amber: "Amber", off: "Off" } as const;
+const SCALE_KEY = "boatcompanion.sensor.scale"; // the chart's display scale, kept between visits
+
+function loadScale(): { key: string; log: boolean } {
+  try {
+    const v = JSON.parse(localStorage.getItem(SCALE_KEY) ?? "{}") as { key?: unknown; log?: unknown };
+    return { key: typeof v.key === "string" ? v.key : DEFAULT_SCALE, log: v.log === true };
+  } catch {
+    return { key: DEFAULT_SCALE, log: false };
+  }
+}
 
 function select(values: (string | number)[], format: (v: string | number) => string, onchange: (v: string) => void): HTMLSelectElement {
   const el = h("select", { class: "input" }, ...values.map((v) => h("option", { value: String(v) }, format(v))));
@@ -151,9 +162,24 @@ export class SensorPage implements Page {
         h("div", { class: "form2" }, h("label", {}, "Gain"), this.gain, h("label", {}, "Test power"), this.testPower)),
       this.result);
 
-    const chartPanel = panel("", "The newest reading: each channel's raw count as a share of full scale. Saturation is the boat's flag. Hover a bar for its count.", this.chart.el);
+    // Display scale (like the bench rig): small readings can be zoomed; counts never change.
+    const saved = loadScale();
+    const scaleSel = h("select", { class: "input chart-scale", title: "Count at the top of the bars. Higher bars are clipped (arrow)." },
+      ...SCALES.map((c) => h("option", { value: c.key }, c.label)));
+    const logBox = h("input", { type: "checkbox" });
+    scaleSel.value = SCALES.some((c) => c.key === saved.key) ? saved.key : DEFAULT_SCALE;
+    logBox.checked = saved.log;
+    const applyScale = () => {
+      this.chart.setScale(scaleSel.value, logBox.checked);
+      try { localStorage.setItem(SCALE_KEY, JSON.stringify({ key: scaleSel.value, log: logBox.checked })); } catch { /* private mode: not kept */ }
+    };
+    scaleSel.addEventListener("change", applyScale);
+    logBox.addEventListener("change", applyScale);
+    this.chart.setScale(scaleSel.value, logBox.checked);
+
+    const chartPanel = panel("", "The newest reading: each channel's raw count. Scale sets the count at the top of the bars (full scale down to 1/256, or fit to the largest bar), Log spreads small values; both are display only. Bars above the top are clipped and get an arrow. Saturation is the boat's flag. Hover a bar for its count.", this.chart.el);
     chartPanel.el.querySelector(".caption h2")!.prepend(this.chartTitle);
-    chartPanel.right.append(this.chartMeta, this.tableBtn);
+    chartPanel.right.append(this.chartMeta, h("label", { class: "check chart-log", title: "Logarithmic bars: small counts become visible next to large ones" }, logBox, "Log"), scaleSel, this.tableBtn);
 
     const runs = panel("Current test", "Each run of the newest test: the first at your settings, then the boat's confirmation runs at other LED powers. \"Run says\" is that run alone; the final answer is on the right.",
       h("div", { class: "listview", style: "max-height: 220px" }, h("table", {},
