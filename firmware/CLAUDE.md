@@ -12,13 +12,14 @@ the boat repo and includes BoatLink like it includes BacteriaSensor). See docs/P
   `src/BoatLink.c` (core: lines, session, commands, modes, telemetry, time),
   `src/internal/`: `bl_route` (route upload, checks, flash, geofence), `bl_runs` (SD card:
   run files, index, runs list, downloads), `bl_sensor` (BacteriaSensor for the app),
-  `bl_settings` (boat settings `b_set` / `b_cfg`, PROTOCOL.md 5.4), `bl_json`,
+  `bl_settings` (boat settings `b_set` / `b_cfg`, PROTOCOL.md 5.4), `bl_json`; the motor
+  test (`m_test`, 5.5) is in `BoatLink.c`,
   `bl_crypto` (CRC-32, HMAC-SHA256), `bl_hw.h` (portable board interface) and
   `bl_hw_arduino.cpp` (the ONLY file with Arduino / ESP-IDF calls: BLEStream, SD, LittleFS).
 - `src/main.cpp`: bench sketch: fake GPS from the serial console, buttons, no motors.
 - `test/test_boatlink/`: unity tests on the PC with a fake board (`fake_hw.c`: in-memory
   Bluetooth, SD, flash, clock; sensor not connected). The session tests run in order
-  (34 test cases, fw `boatlink-1.1`).
+  (35 test cases, fw `boatlink-1.2`).
 - The bench demo with motors and a simulated GPS is a separate project, `../bench_firmware/`
   (Nano ESP32). It uses this `lib/` folder: a change here changes the demo too.
 

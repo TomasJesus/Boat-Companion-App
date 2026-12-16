@@ -1,6 +1,6 @@
 {
   "name": "BoatLink",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "The boat's link to the companion app: Bluetooth LE (protocol v1), arm / start / E-stop rules, route, run log on the SD card, bacteria sensor. One header, BoatLink.h. Needs the BacteriaSensor library next to it in lib/.",
   "keywords": "boat, bluetooth, ble, nus, protocol",
   "platforms": "*",

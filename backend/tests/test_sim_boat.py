@@ -512,6 +512,64 @@ def test_bad_boat_settings_change_nothing(boat, fields):
     assert boat.settings["smp_m"] == 45
 
 
+# ---- motor test (PROTOCOL.md 5.5) ----
+
+def m_test_events(boat) -> list[str]:
+    return [m["text"] for m in boat.sent if m["t"] == p.EVENT and m["what"] == p.EV_M_TEST]
+
+
+def test_motor_test_one_motor_at_a_time_while_disarmed(boat):
+    assert boat.command(p.M_TEST, motor="left")["ok"]
+    assert boat.command(p.M_TEST, motor="right")["ok"]
+    assert boat.command(p.M_TEST, motor="right")["ok"]  # the same again: no new event
+    assert boat.command(p.M_TEST, motor="off")["ok"]
+    assert boat.command(p.M_TEST, motor="off")["ok"]  # off is always ok
+    assert m_test_events(boat) == ["left", "right", "off"]
+
+
+@pytest.mark.parametrize("fields", [{}, {"motor": "both"}, {"motor": 1}])
+def test_motor_test_bad_values_are_refused(boat, fields):
+    assert boat.command(p.M_TEST, **fields)["why"] == p.WHY_BAD
+    assert boat.motor_test == "off"
+
+
+def test_motor_test_is_locked_and_refused_while_armed(ready):
+    assert ready.command(p.M_TEST, motor="left")["why"] == p.WHY_ARMED
+    assert Boat(signed_in=False).command(p.M_TEST, motor="left")["why"] == p.WHY_LOCKED
+
+
+@pytest.mark.parametrize("end", ["estop", "estop_twice", "arm", "link_down", "hello"])
+def test_motor_test_ends_on_estop_mode_change_and_link_loss(boat, end):
+    assert boat.upload(square_route())["ok"]
+    if end == "estop_twice":
+        boat.command(p.ESTOP)  # already stopped: the test is still allowed, and still ended
+    assert boat.command(p.M_TEST, motor="left")["ok"]
+    if end.startswith("estop"):
+        boat.command(p.ESTOP)
+    elif end == "arm":
+        assert boat.command(p.ARM)["ok"]
+    elif end == "link_down":
+        boat.link_down()
+    else:
+        boat.command(p.HELLO)
+    assert boat.motor_test == "off"
+    assert m_test_events(boat) == ["left", "off"]
+
+
+def test_motor_test_ends_by_itself_after_20_s(boat):
+    now = [1000.0]
+    boat._clock = lambda: now[0]
+    assert boat.command(p.M_TEST, motor="right")["ok"]
+    now[0] += 15
+    assert boat.command(p.M_TEST, motor="right")["ok"]  # renews the time limit
+    now[0] += 19
+    boat.tick()
+    assert boat.motor_test == "right"
+    now[0] += 1
+    boat.tick()
+    assert m_test_events(boat) == ["right", "off"]
+
+
 def test_boat_settings_may_change_on_a_mission(ready):
     ready.command(p.START)
     assert ready.command(p.B_SET, smp_m=20)["ok"]

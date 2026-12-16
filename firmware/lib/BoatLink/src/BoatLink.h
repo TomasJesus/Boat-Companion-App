@@ -91,11 +91,12 @@
  *  2. FIXED SETTINGS  -  normally leave these alone
  * =========================================================================================== */
 
-#define BOATLINK_FW            "boatlink-1.1"
+#define BOATLINK_FW            "boatlink-1.2"
 #define BOATLINK_PROTO         1
 #define BOATLINK_TEL_MS        500     /* telemetry period (PROTOCOL.md 6.1) */
 #define BOATLINK_SETTINGS_MAX  8       /* boat settings the app may change (PROTOCOL.md 5.4) */
 #define BOATLINK_SETTING_NAME  12      /* longest setting name */
+#define BOATLINK_MTEST_MS      20000   /* a motor test ends this long after the last m_test */
 #define BOATLINK_FIX_LOST_MS   3000    /* no boatlink_set_position(..., true) for this long: no fix */
 
 #ifdef __cplusplus
@@ -215,6 +216,16 @@ bool boatlink_add_setting(const char *name, int32_t min, int32_t max, int32_t va
 /* The setting's current value (the app may change it at any time, also on a mission);
    0 for an unknown name. Read it where you use it. */
 int32_t boatlink_setting(const char *name);
+
+/* ---- Motor test from the app (m_test, PROTOCOL.md 5.5) ---- */
+
+/* Offer the motor test (in setup()). Without it the app's m_test is refused as "unknown". */
+void boatlink_allow_motor_test(void);
+
+/* The motor the app wants to test now: 0 none, 1 left, 2 right. Run only that one, at a
+   gentle power. Always 0 while armed; BoatLink ends the test after BOATLINK_MTEST_MS, on any
+   mode change, E-stop or when the app disconnects. */
+int boatlink_motor_test(void);
 
 #ifdef __cplusplus
 }

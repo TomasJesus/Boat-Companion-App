@@ -20,7 +20,8 @@
 - `src/ui/`: `dom.ts` (`h()` element builder, no framework), `help.ts` ("?" tips, float on
   `<body>`), `menu.ts` (right-click menu), `splitter.ts`, `tile.ts` (instrument tile),
   `says.ts` (the boat's answer as a badge), `panes.ts` (resizable side columns),
-  `boatsettings.ts` (the boat's settings box in Plan / Live: only what `b_cfg` reports), top bar with
+  `boatsettings.ts` (the boat's settings box in Plan / Live: only what `b_cfg` reports, plus
+  the motor test buttons while disarmed), top bar with
   E-STOP, status bar, number formatting.
 - `src/pages/`: `mission/` (map, place search, Plan / Live panels, waypoint table, Start
   dialog), `telemetry/` (state tiles, link, notes / label, log view), `sensor/` (commands,

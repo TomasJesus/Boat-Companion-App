@@ -295,3 +295,19 @@ async def test_boat_settings_are_forgotten_when_the_link_drops(running):
     assert running.status()["boat"]["cfg"] is None
     reply = await running.handle_client_message({"kind": "cmd", "t": p.B_SET, "args": {"smp_m": 5}})
     assert reply["kind"] == "cmd_failed"
+
+
+async def test_motor_test_is_passed_on_with_only_its_motor(running):
+    queue = running.subscribe()
+    drain(queue)
+    reply = await running.handle_client_message(
+        {"kind": "cmd", "t": p.M_TEST, "args": {"motor": "left", "id": 99, "pct": 100}})
+    assert reply["kind"] == "cmd_sent"
+    await settle()
+    events = drain(queue)
+    tx = next(e for e in events if e["kind"] == "tx")
+    assert tx["msg"] == {"t": p.M_TEST, "id": reply["id"], "motor": "left"}
+    await wait_until(lambda: running.status()["boat"]["m_test"] == "left")  # as the boat reports it
+    running.link.set_in_range(False)
+    await wait_until(lambda: not running.link.connected)
+    assert running.status()["boat"]["m_test"] == "off"

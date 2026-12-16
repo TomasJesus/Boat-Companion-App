@@ -2,7 +2,8 @@
  * demo_nav.h - the simulated boat position for the bench demo (no real GPS, no water).
  *
  * The boat "is" at a point and drives to targets like a differential-steered boat:
- * stop at a point, turn on the spot towards the next one, drive straight at a constant speed.
+ * stop at a point, turn on the spot towards the next one, speed up, drive straight, slow down
+ * to stop at the point.
  * Every `sample_every_m` metres driven it asks for a sample and waits until told it is done.
  *
  * Plain C, no board calls: the PC unit tests (pio test -e native) run this exact file.
@@ -26,7 +27,8 @@ typedef enum {
 } nav_phase_t;
 
 typedef struct {
-    double speed_mps;        /* driving speed, e.g. 3.0 */
+    double speed_mps;        /* top driving speed, e.g. 3.0 */
+    double accel_mps2;       /* speeding up and slowing down, m/s^2 (<= 0: at once) */
     double turn_dps;         /* turning rate on the spot, degrees per second */
     double heading_tol_deg;  /* turned "enough" within this many degrees */
 } nav_cfg_t;

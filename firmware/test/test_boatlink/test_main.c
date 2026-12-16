@@ -212,7 +212,7 @@ static void test_hello_answers_in_order(void)
     const char *cal = strstr(o, "{\"t\":\"cal\"");
     TEST_ASSERT_NOT_NULL(hello);
     TEST_ASSERT_TRUE(hello < tel && tel < sensor && sensor < cal);
-    TEST_ASSERT_NOT_NULL(strstr(hello, "\"proto\":1,\"fw\":\"boatlink-1.1\""));
+    TEST_ASSERT_NOT_NULL(strstr(hello, "\"proto\":1,\"fw\":\"boatlink-1.2\""));
     TEST_ASSERT_NOT_NULL(strstr(hello, "\"key\":true"));
     TEST_ASSERT_NOT_NULL(strstr(sensor, "\"found\":false"));
     TEST_ASSERT_NOT_NULL(strstr(tel, "\"clock\":\"boot\",\"arm\":\"disarmed\",\"mode\":\"idle\",\"lat\":null"));
@@ -228,6 +228,7 @@ static void test_locked_until_auth(void)
     expect_ack(cmd("arm", NULL), "arm", "locked");
     expect_ack(cmd("route_end", NULL), "route_end", "locked");
     expect_ack(cmd("b_set", ",\"motor_pct\":40"), "b_set", "locked");
+    expect_ack(cmd("m_test", ",\"motor\":\"left\""), "m_test", "locked");
     expect_ack(cmd("auth", ",\"mac\":\"0000000000000000\""), "auth", "bad_key");
     bl_auth_mac(BOATLINK_KEY, nonce, mac);
     snprintf(fields, sizeof(fields), ",\"mac\":\"%s\"", mac);
@@ -266,6 +267,58 @@ static void test_boat_settings(void)
     TEST_ASSERT_TRUE(strstr(o, "{\"t\":\"cal\"") < strstr(o, "{\"t\":\"b_cfg\""));
     memcpy(nonce, strstr(o, "\"nonce\":\"") + 9, 16);
     char mac[17], fields[64];
+    bl_auth_mac(BOATLINK_KEY, nonce, mac);
+    snprintf(fields, sizeof(fields), ",\"mac\":\"%s\"", mac);
+    expect_ack(cmd("auth", fields), "auth", NULL);
+}
+
+static void test_motor_test(void)
+{
+    const char *o;
+    char mac[17], fields[64];
+    expect_ack(cmd("m_test", ",\"motor\":\"left\""), "m_test", "unknown");   /* not offered */
+    boatlink_allow_motor_test();
+    expect_ack(cmd("m_test", ",\"motor\":\"up\""), "m_test", "bad");
+    expect_ack(cmd("m_test", NULL), "m_test", "bad");
+
+    o = cmd("m_test", ",\"motor\":\"left\"");
+    expect_ack(o, "m_test", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(o, "\"what\":\"m_test\",\"text\":\"left\""));
+    TEST_ASSERT_EQUAL(1, boatlink_motor_test());
+    o = cmd("m_test", ",\"motor\":\"right\"");
+    TEST_ASSERT_NOT_NULL(strstr(o, "\"what\":\"m_test\",\"text\":\"right\""));
+    TEST_ASSERT_EQUAL(2, boatlink_motor_test());
+
+    /* the time limit counts from the last m_test; the same motor again sends no event */
+    fake_ms += BOATLINK_MTEST_MS - 1000;
+    o = cmd("m_test", ",\"motor\":\"right\"");
+    TEST_ASSERT_NULL(strstr(o, "\"what\":\"m_test\""));
+    fake_ms += BOATLINK_MTEST_MS - 1000;
+    update();
+    TEST_ASSERT_EQUAL(2, boatlink_motor_test());
+    fake_ms += 1000;
+    TEST_ASSERT_NOT_NULL(strstr(update(), "\"what\":\"m_test\",\"text\":\"off\""));
+    TEST_ASSERT_EQUAL(0, boatlink_motor_test());
+    expect_ack(cmd("m_test", ",\"motor\":\"off\""), "m_test", NULL);   /* off: always ok */
+
+    /* E-stop ends it, also when already stopped (stopped is disarmed: the test is allowed) */
+    cmd("m_test", ",\"motor\":\"left\"");
+    o = cmd("estop", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(o, "\"what\":\"m_test\",\"text\":\"off\""));
+    TEST_ASSERT_EQUAL(0, boatlink_motor_test());
+    expect_ack(cmd("m_test", ",\"motor\":\"left\""), "m_test", NULL);
+    TEST_ASSERT_NOT_NULL(strstr(cmd("estop", NULL), "\"text\":\"off\""));
+
+    /* any mode change (here stopped -> idle) ends it */
+    cmd("m_test", ",\"motor\":\"right\"");
+    TEST_ASSERT_NOT_NULL(strstr(cmd("disarm", NULL), "\"text\":\"off\""));
+    TEST_ASSERT_EQUAL(BOATLINK_IDLE, boatlink_mode());
+
+    /* a new session (or a lost link) ends it */
+    cmd("m_test", ",\"motor\":\"left\"");
+    o = send("{\"t\":\"hello\",\"id\":3}");
+    TEST_ASSERT_EQUAL(0, boatlink_motor_test());
+    memcpy(nonce, strstr(o, "\"nonce\":\"") + 9, 16);
     bl_auth_mac(BOATLINK_KEY, nonce, mac);
     snprintf(fields, sizeof(fields), ",\"mac\":\"%s\"", mac);
     expect_ack(cmd("auth", fields), "auth", NULL);
@@ -313,6 +366,9 @@ static void test_arm_needs_a_fix_or_no_fix_ok(void)
 static void test_refused_while_armed(void)
 {
     expect_ack(cmd("s_test", NULL), "s_test", "armed");
+    expect_ack(cmd("m_test", ",\"motor\":\"left\""), "m_test", "armed");
+    expect_ack(cmd("m_test", ",\"motor\":\"off\""), "m_test", NULL);
+    TEST_ASSERT_EQUAL(0, boatlink_motor_test());
     expect_ack(cmd("s_get", NULL), "s_get", NULL);
     expect_ack(cmd("route_begin", ",\"route\":\"rx\",\"n\":1,\"len\":10,\"crc\":\"12a84a1c\""), "route_begin", "armed");
     expect_ack(cmd("arm", NULL), "arm", NULL);   /* already armed: ok, nothing changes */
@@ -697,6 +753,7 @@ int main(void)
     RUN_TEST(test_hello_answers_in_order);
     RUN_TEST(test_locked_until_auth);
     RUN_TEST(test_boat_settings);
+    RUN_TEST(test_motor_test);
     RUN_TEST(test_route_upload_example);
     RUN_TEST(test_route_refusals_keep_the_old_route);
     RUN_TEST(test_arm_needs_a_fix_or_no_fix_ok);

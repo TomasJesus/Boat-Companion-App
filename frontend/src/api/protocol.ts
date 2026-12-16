@@ -22,7 +22,9 @@ export type SensorCommand = typeof CMD_S_LED | typeof CMD_S_READ | typeof CMD_S_
 export const CMD_RUNS = "runs";
 // Boat settings (PROTOCOL.md 5.4): args name: whole number, for names in the boat's b_cfg.
 export const CMD_B_SET = "b_set";
-export type Command = typeof CMD_ARM | typeof CMD_START | typeof CMD_DISARM | typeof CMD_ESTOP | "ping" | SensorCommand | typeof CMD_RUNS | typeof CMD_B_SET;
+// Motor test (PROTOCOL.md 5.5): args motor, one motor at a time while disarmed.
+export const CMD_M_TEST = "m_test";
+export type Command = typeof CMD_ARM | typeof CMD_START | typeof CMD_DISARM | typeof CMD_ESTOP | "ping" | SensorCommand | typeof CMD_RUNS | typeof CMD_B_SET | typeof CMD_M_TEST;
 
 // ---- boat -> app ----
 export const MSG_HELLO = "hello";
@@ -54,6 +56,12 @@ export const EV_ESTOP = "estop";
 export const EV_STOPPED = "stopped"; // the boat code stopped (text: why)
 export const EV_SD_ERROR = "sd_error";
 export const EV_NOTE = "note";
+export const EV_M_TEST = "m_test"; // the motor test changed (text: left / right / off)
+
+export type Motor = "off" | "left" | "right";
+export function isMotor(x: unknown): x is Motor {
+  return x === "off" || x === "left" || x === "right";
+}
 
 /** Any message from the boat: an object with a string type "t". */
 export interface BoatMessage {

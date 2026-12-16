@@ -9,7 +9,8 @@
 > library in `firmware/lib/BoatLink/` (M10 / M11, section 12). 7 Dec 2026: the wired USB
 > serial link was dropped (Bluetooth LE only) and the ESP32-S3 dev board pins were added
 > (section 10.1); no message changed. 15 Dec 2026: boat settings added (`b_set`, `b_cfg`,
-> section 5.4); optional, so `proto` stays 1.
+> section 5.4); optional, so `proto` stays 1. 16 Dec 2026: motor test added (`m_test`,
+> section 5.5, event `m_test`); optional, so `proto` stays 1.
 
 The boat side is one C library, **BoatLink**, that the boat firmware includes, like
 BacteriaSensor: one header, `boatlink_begin()` in `setup()`, `boatlink_update()` in every
@@ -155,6 +156,7 @@ other message the command causes:
 | `s_set` | `gain` (index 0–10) and / or `pct` (test LED power 10–100) | `bacteria_set_gain` / `bacteria_set_test_power`, kept until restart |
 | `s_get` | | `sensor`, every `calpt` (about 10 per second), then `cal` |
 | `b_set` | one or more boat settings, `name: value` (section 5.4) | sets them, then sends `b_cfg`. Refused: `bad` (no known setting in it, or a value that is not a whole number in its range: nothing is changed) |
+| `m_test` | `motor` (`left` / `right` / `off`) | runs one motor for a test while disarmed (section 5.5). `off` is always ok. Refused: `armed`, `bad`, `unknown` (the boat code does not offer it) |
 
 Sensor commands other than `s_get` are refused with `armed` while the boat is armed, `busy`
 when BacteriaSensor refuses (a test or calibration runs; `s_stop` still works) and
@@ -219,6 +221,24 @@ no change in the app.
   refuses the whole command. Fields it does not know are ignored, like everywhere else.
 - Settings are kept until the boat restarts; then the boat code's defaults apply.
 
+### 5.5 Motor test (`m_test`)
+
+A bench check of the wiring: one motor at a time, only while **disarmed** (`idle` or
+`stopped`). The boat code offers it (`boatlink_allow_motor_test`, section 12) and chooses the
+power; a boat that does not offer it answers `unknown`.
+
+```json
+{"t":"m_test","id":30,"motor":"left"}
+{"t":"event","ms":1765891200000,"what":"m_test","text":"left"}
+```
+
+- Needs the session to be signed in (section 4). Refused while armed (`armed`).
+- `left` / `right` runs that motor (and stops the other one); the same one again restarts the
+  time limit. `off`, **20 s** after the last `m_test`, any mode change (arm, `estop`, …), and
+  the app disconnecting all end the test.
+- Event `m_test` (section 6.2) every time the motor under test changes, with the text
+  `left`, `right` or `off`: the app shows what the boat reports, not what it asked for.
+
 ## 6. Messages (boat → app)
 
 | `t` | When | Fields |
@@ -271,6 +291,7 @@ from the `ack`, usually within 0.1 s. The power cost is small next to the motors
 | `route_stored` | `route_end` accepted | the route id |
 | `sd_error` | the SD card failed or was removed | what failed |
 | `note` | the boat code wrote a note (`boatlink_note`) | the note |
+| `m_test` | the motor test changed (section 5.5) | `left`, `right` or `off` |
 
 ## 7. Modes and rules (kept by BoatLink)
 
@@ -544,6 +565,7 @@ void loop() {
 Also: `boatlink_mode()`, `boatlink_connected()`, `boatlink_stop("why")` (the boat's own stop:
 switch, GPS lost, …), `boatlink_note("text")` (an event in the run log and the app),
 `boatlink_add_setting("motor_pct", 0, 100, 50)` in `setup()` and `boatlink_setting("motor_pct")`
-in `loop()` (boat settings the app may change, section 5.4). Rules
+in `loop()` (boat settings the app may change, section 5.4), `boatlink_allow_motor_test()` in
+`setup()` and `boatlink_motor_test()` in `loop()` (0 none, 1 left, 2 right: section 5.5). Rules
 for the boat code: keep `loop()` fast (well under 50 ms; no blocking BacteriaSensor calls on a
 mission), and turn the motors off the moment `boatlink_may_drive()` is false.

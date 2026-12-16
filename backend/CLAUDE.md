@@ -23,7 +23,7 @@
 - `app/`: `__main__.py` (command line, uvicorn on 127.0.0.1), `launch.py` (desktop start:
   bundled frontend, port choice, browser), `paths.py` (data folder),
   `session_log.py`, `hub.py` (link <-> log <-> browsers, command ids, auto-reconnect, E-stop
-  re-send, route upload, boat settings (keeps the last `b_cfg`, sends only known names), the session with the boat: `hello` → `auth` → `time`, retried while
+  re-send, route upload, boat settings (keeps the last `b_cfg`, sends only known names), the motor test state (status `boat.m_test`), the session with the boat: `hello` → `auth` → `time`, retried while
   the boat does not answer; the browser envelope format is documented at its top), `server.py`
   (FastAPI: `/api/status`, `/ws`, `POST /api/route/upload`, `POST /api/sim/range`, `POST /api/sim/speed`,
   `POST /api/sim/boat` (GPS fix / SD card on or off), saved
@@ -46,7 +46,8 @@
   remembered acks), states, arm / start / disarm / E-stop rules and refusals (incl. `no_fix`,
   `no_sd`, arm without fix), route upload, drives straight legs, disarms at the end, stops on
   a geofence breach or lost GPS, heads for the end without an SD card, stands still to sample
-  every `smp_m` metres (a boat setting, `b_set` / `b_cfg`, PROTOCOL.md 5.4; default 45).
+  every `smp_m` metres (a boat setting, `b_set` / `b_cfg`, PROTOCOL.md 5.4; default 45),
+  answers the motor test (`m_test`, 5.5) with events only (no motors).
   `set_gps` / `set_sd` for tests. `sim/sensor.py`: `SimSensor`, canned sensor data in the v1
   shapes (BacteriaSensor structs; jobs follow sim time).
   `sim/runs.py`: `SimRun`, the simulated SD card (every mission recorded, sent in chunks).

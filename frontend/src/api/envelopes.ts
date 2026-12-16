@@ -60,7 +60,7 @@ export interface Status {
   log_file: string | null;
   log_error: string | null;
   label?: string;
-  boat: { hello: Hello | null; tel: Telemetry | null; tel_pc_ms: number | null; cfg?: BoatMessage | null };
+  boat: { hello: Hello | null; tel: Telemetry | null; tel_pc_ms: number | null; cfg?: BoatMessage | null; m_test?: string };
   estop: EstopInfo;
   upload: UploadInfo | null;
   boat_route: BoatRoute | null;

@@ -4,26 +4,43 @@
 #include "motors.h"
 
 #include <Arduino.h>
+#include <math.h>
 #include <stdio.h>
 
-#define PWM_HZ    1000
-#define PWM_BITS  8
-#define PWM_MAX   255
+#include "motor_ramp.h"
 
-static char state[24] = "off";
+/* 20 kHz: above hearing, so the motors do not whine (at 1 kHz they did). The L298N copes up
+   to about 25 kHz; try 15000-25000 in platformio.ini (-D MOTOR_PWM_HZ=...) if needed. */
+#ifndef MOTOR_PWM_HZ
+#define MOTOR_PWM_HZ  20000
+#endif
+#define PWM_BITS  10                 /* 1024 steps; 20 kHz x 1024 fits the 80 MHz PWM clock */
+#define PWM_FULL  (1 << PWM_BITS)   /* 1024 = fully on (1023 would leave a tiny off pulse) */
 
-static void out(int pin, int pct)
+typedef struct {
+    int fwd_pin, rev_pin;
+    double target;   /* wanted, -100..100 */
+    double now;      /* output now (ramped) */
+} motor_t;
+
+static motor_t left = { PIN_LEFT_FWD, PIN_LEFT_REV, 0, 0 };
+static motor_t right = { PIN_RIGHT_FWD, PIN_RIGHT_REV, 0, 0 };
+static char state[32] = "L +0% R +0%";
+
+static void out(int pin, double pct)
 {
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    ledcWrite(pin, (uint32_t)(pct * PWM_MAX / 100));   /* core 3+: ledcWrite by pin */
+    ledcWrite(pin, (uint32_t)lround(pct * PWM_FULL / 100.0));   /* core 3+: ledcWrite by pin */
 }
 
-/* One motor: pct > 0 forward, < 0 backwards, 0 off (both inputs low: coasts). */
-static void motor(int fwd_pin, int rev_pin, int pct)
+/* > 0 forward, < 0 backwards, 0 off (both inputs low: coasts). */
+static void apply(void)
 {
-    out(fwd_pin, pct > 0 ? pct : 0);
-    out(rev_pin, pct < 0 ? -pct : 0);
+    const motor_t *ms[] = { &left, &right };
+    for (const motor_t *m : ms) {
+        out(m->fwd_pin, m->now > 0 ? m->now : 0);
+        out(m->rev_pin, m->now < 0 ? -m->now : 0);
+    }
+    snprintf(state, sizeof(state), "L %+.0f%% R %+.0f%%", left.now, right.now);
 }
 
 void motors_begin(void)
@@ -32,32 +49,31 @@ void motors_begin(void)
     for (int pin : pins) {
         digitalWrite(pin, LOW);
         pinMode(pin, OUTPUT);
-        ledcAttach(pin, PWM_HZ, PWM_BITS);   /* a free LEDC channel per pin */
+        ledcAttach(pin, MOTOR_PWM_HZ, PWM_BITS);   /* a free LEDC channel per pin */
         ledcWrite(pin, 0);
     }
-    motors_off();
+    motors_stop();
 }
 
-void motors_off(void)
+void motors_set(int l, int r)
 {
-    motor(PIN_LEFT_FWD, PIN_LEFT_REV, 0);
-    motor(PIN_RIGHT_FWD, PIN_RIGHT_REV, 0);
-    snprintf(state, sizeof(state), "off");
+    left.target = l;
+    right.target = r;
 }
 
-void motors_forward(int pct)
+void motors_update(double dt)
 {
-    motor(PIN_LEFT_FWD, PIN_LEFT_REV, pct);
-    motor(PIN_RIGHT_FWD, PIN_RIGHT_REV, pct);
-    snprintf(state, sizeof(state), "forward %d%%", pct);
+    double step = MOTOR_RAMP_PCT_S * dt;
+    left.now = motor_ramp(left.now, left.target, step, MOTOR_MIN_PCT);
+    right.now = motor_ramp(right.now, right.target, step, MOTOR_MIN_PCT);
+    apply();
 }
 
-void motors_turn(int dir, int pct)
+void motors_stop(void)
 {
-    /* Turning right: left forward, right backwards (and the other way round). */
-    motor(PIN_LEFT_FWD, PIN_LEFT_REV, dir > 0 ? pct : -pct);
-    motor(PIN_RIGHT_FWD, PIN_RIGHT_REV, dir > 0 ? -pct : pct);
-    snprintf(state, sizeof(state), "turn %s %d%%", dir > 0 ? "right" : "left", pct);
+    left.target = left.now = 0;
+    right.target = right.now = 0;
+    apply();
 }
 
 const char *motors_state(void) { return state; }

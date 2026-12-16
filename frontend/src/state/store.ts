@@ -8,12 +8,14 @@ import {
   EV_ESTOP,
   EV_FENCE,
   EV_MISSION_DONE,
+  EV_M_TEST,
   EV_STARTED,
   EV_STOPPED,
   MODE_MISSION,
   MSG_EVENT,
   MSG_HELLO,
   isBoatCfg,
+  isMotor,
   isTelemetry,
   runsList,
   telPos,
@@ -21,6 +23,7 @@ import {
   type BoatRunInfo,
   type Hello,
   type LatLon,
+  type Motor,
   type Telemetry,
 } from "../api/protocol";
 import { emptySensor, isSensorType, reduceSensor, type SensorData } from "./sensor";
@@ -51,6 +54,7 @@ export interface AppState {
   hello: Hello | null;
   tel: Telemetry | null;
   boatCfg: BoatCfg | null; // the boat code's settings (b_cfg); null without a link or settings
+  motorTest: Motor; // the motor under test, as the boat reports it (m_test events)
   telPcMs: number | null; // when the last telemetry arrived (backend clock, ms)
   estop: EstopInfo;
   upload: UploadInfo | null;
@@ -89,6 +93,7 @@ export function initialState(): AppState {
     hello: null,
     tel: null,
     boatCfg: null,
+    motorTest: "off",
     telPcMs: null,
     estop: { state: "idle", id: null, attempts: 0, since_ms: null },
     upload: null,
@@ -141,6 +146,7 @@ export function reduce(state: AppState, env: Envelope): AppState {
         hello: env.boat.hello,
         tel: env.boat.tel,
         boatCfg: isBoatCfg(env.boat.cfg) ? env.boat.cfg : null,
+        motorTest: isMotor(env.boat.m_test) ? env.boat.m_test : "off",
         telPcMs: env.boat.tel_pc_ms,
         estop: env.estop,
         upload: env.upload,
@@ -168,6 +174,8 @@ export function reduce(state: AppState, env: Envelope): AppState {
         next.hello = msg as Hello;
       } else if (isBoatCfg(msg)) {
         next.boatCfg = msg;
+      } else if (msg.t === MSG_EVENT && msg.what === EV_M_TEST && isMotor(msg.text)) {
+        next.motorTest = msg.text;
       } else if (msg.t === MSG_EVENT && msg.what === EV_STARTED) {
         // A new mission: a new track, starting where the boat is now.
         next.missionStartPcMs = env.pc_ms;
@@ -191,6 +199,7 @@ export function reduce(state: AppState, env: Envelope): AppState {
         linkText: env.text,
         linkSincePcMs: env.connected ? env.pc_ms : null,
         boatCfg: env.connected ? state.boatCfg : null, // the boat reports them again after hello
+        motorTest: env.connected ? state.motorTest : "off", // the boat ends it when the app is gone
         messages: addLine(state, { pcMs: env.pc_ms, kind: "INFO", text: (env.connected ? "connected: " : "disconnected: ") + env.text }),
       };
     case "link_error":

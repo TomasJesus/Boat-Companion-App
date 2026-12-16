@@ -69,6 +69,9 @@ static struct {
 static int n_acks, next_ack;
 
 /* Fast E-stop: counted in the Bluetooth task, caught up after the loop read the input. */
+static bool mtest_allowed = false;
+static int mtest = 0;                /* motor test: 0 off, 1 left, 2 right (PROTOCOL.md 5.5) */
+static uint64_t mtest_ms;            /* the last m_test that started or renewed it */
 static volatile uint32_t sniff_hits = 0;
 static uint32_t sniff_done = 0;
 
@@ -284,9 +287,17 @@ void bl_event(const char *what, const char *text)
     }
 }
 
+static void mtest_end(void)
+{
+    if (mtest == 0) return;
+    mtest = 0;
+    bl_event("m_test", "off");
+}
+
 /* Disarm into IDLE or STOPPED (no event: the caller sends the right one). */
 static void stop_to(boatlink_mode_t m)
 {
+    mtest_end();
     mode = m;
     target = -1;
 }
@@ -295,6 +306,7 @@ static void stop_to(boatlink_mode_t m)
 static bool do_estop(void)
 {
     bl_sensor_estop();
+    mtest_end();   /* also when already stopped */
     if (mode == BOATLINK_STOPPED) return false;
     stop_to(BOATLINK_STOPPED);
     return true;
@@ -311,6 +323,7 @@ static void end_session(void)
     bl_route_cancel_upload();
     bl_runs_stop_download();
     bl_sensor_session_end();
+    mtest_end();   /* nobody could end it any more */
 }
 
 static const char *find_ack(int64_t id, const char *t)
@@ -497,6 +510,30 @@ static bool is_unlocked(const char *t)
     return false;
 }
 
+static const char *cmd_m_test(const cmd_t *c)
+{
+    static const char *const NAMES[] = { "off", "left", "right" };
+    char m[8];
+    int want = -1;
+    if (!mtest_allowed) return "unknown";
+    if (!get_str(c, "motor", m, sizeof(m), NULL)) return "bad";
+    for (int k = 0; k < 3; k++) {
+        if (strcmp(m, NAMES[k]) == 0) want = k;
+    }
+    if (want < 0) return "bad";
+    if (want == 0) {
+        mtest_end();
+        return NULL;
+    }
+    if (bl_is_armed()) return "armed";
+    mtest_ms = bl_hw_uptime_ms();
+    if (want != mtest) {
+        mtest = want;
+        bl_event("m_test", NAMES[want]);
+    }
+    return NULL;
+}
+
 /* NULL when accepted, else the refusal (PROTOCOL.md 5.2). */
 static const char *dispatch(const char *t, const cmd_t *c)
 {
@@ -526,6 +563,7 @@ static const char *dispatch(const char *t, const cmd_t *c)
     }
     if (strcmp(t, "run_get") == 0) return cmd_run_get(c);
     if (strcmp(t, "b_set") == 0) return bl_settings_command(c->line, c->n);
+    if (strcmp(t, "m_test") == 0) return cmd_m_test(c);
     if (strcmp(t, "run_stop") == 0) {
         bl_runs_stop_download();
         return NULL;
@@ -582,7 +620,10 @@ static void handle_line(const char *line, size_t n)
     }
     if (hold_len > 0 && !ring_put(hold, hold_len)) bl_hw_debug("BoatLink: Bluetooth too slow, answer dropped");
     hold_len = 0;
-    if (mode != before) send_tel();   /* at once after every mode change */
+    if (mode != before) {
+        mtest_end();   /* e.g. disarm from stopped */
+        send_tel();    /* at once after every mode change */
+    }
 }
 
 static void read_input(void)
@@ -671,6 +712,7 @@ void boatlink_update(void)
     bl_settings_update();
 
     now = bl_hw_uptime_ms();
+    if (mtest != 0 && now - mtest_ms >= BOATLINK_MTEST_MS) mtest_end();
     if (now >= next_tel_ms) {
         char buf[BL_LINE_BUF];
         next_tel_ms = (now - next_tel_ms > BOATLINK_TEL_MS) ? now + BOATLINK_TEL_MS : next_tel_ms + BOATLINK_TEL_MS;
@@ -733,6 +775,14 @@ bool boatlink_may_drive(void)
 {
     /* An "estop" that arrived but is not handled yet already stops the boat. */
     return mode == BOATLINK_MISSION && sniff_hits == sniff_done;
+}
+
+void boatlink_allow_motor_test(void) { mtest_allowed = true; }
+
+int boatlink_motor_test(void)
+{
+    /* An "estop" that arrived but is not handled yet already ends it. */
+    return (bl_is_armed() || sniff_hits != sniff_done) ? 0 : mtest;
 }
 
 const boatlink_route_t *boatlink_route(void) { return bl_route_get(); }

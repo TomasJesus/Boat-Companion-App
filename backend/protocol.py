@@ -80,10 +80,11 @@ S_STOP = "s_stop"  # stop a test / calibration
 S_SET = "s_set"    # gain (index), pct (test LED power)
 S_GET = "s_get"    # sensor, every calpt, cal
 B_SET = "b_set"    # name: value for one or more of the boat's settings (fields from its b_cfg)
+M_TEST = "m_test"  # motor: left / right / off (a motor test while disarmed, PROTOCOL.md 5.5)
 
 SENSOR_COMMANDS = frozenset({S_LED, S_READ, S_TEST, S_CAL, S_STOP, S_SET, S_GET})
 COMMANDS = frozenset({HELLO, AUTH, PING, TIME, ARM, START, DISARM, ESTOP, ROUTE_BEGIN, ROUTE_CHUNK,
-                      ROUTE_END, RUNS, RUN_GET, RUN_STOP, B_SET}) | SENSOR_COMMANDS
+                      ROUTE_END, RUNS, RUN_GET, RUN_STOP, B_SET, M_TEST}) | SENSOR_COMMANDS
 
 # Accepted before the session is signed in (PROTOCOL.md section 4).
 UNLOCKED_COMMANDS = frozenset({HELLO, AUTH, PING, TIME, RUNS, RUN_GET, RUN_STOP, S_GET, ESTOP})
@@ -93,7 +94,10 @@ COMMAND_FIELDS: dict[str, frozenset[str]] = {
     ARM: frozenset({"no_fix_ok"}),
     S_LED: frozenset({"led", "pct"}),
     S_SET: frozenset({"gain", "pct"}),
+    M_TEST: frozenset({"motor"}),
 }
+
+MOTORS = ("off", "left", "right")  # m_test values and the m_test event's text
 
 REMEMBERED_ACKS = 8  # the boat repeats, but does not redo, the last 8 commands of a session
 
@@ -128,6 +132,7 @@ EV_MISSION_DONE = "mission_done"  # end point reached: disarmed
 EV_ROUTE_STORED = "route_stored"
 EV_SD_ERROR = "sd_error"
 EV_NOTE = "note"
+EV_M_TEST = "m_test"              # the motor test changed (text: left / right / off)
 
 # ---- "why" values in a refused ack / in "error" ----
 WHY_UNKNOWN = "unknown"

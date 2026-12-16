@@ -467,7 +467,12 @@ header (`BoatLink.h`: settings, then every function with a comment), `boatlink_b
   GPS time. Only the position is simulated (`lib/DemoNav`): at the route's start, turn on the
   spot, drive at 3 m/s, sample every `smp_m` metres, disarm at the end point.
 - Honest about it: notes "bench demo: simulated GPS position" on connect and at start.
-  Settings `motor_pct` (50), `smp_m` (10). Turbidity only on Serial (every 1 s), not sent to
+  Settings `motor_pct` (50) and `turn_pct` (30), both 20–100 % (the motors do not spin below
+  20 %), `smp_m` (10). Motor changes are ramped (50 %/s) and the simulated speed accelerates
+  and brakes at 1 m/s², turning at 20°/s; disarm / E-stop still stop the motors at once.
+  Motor test from the app (`m_test`, PROTOCOL.md 5.5, added 16 Dec 2026): Left / Right / Off in
+  the Boat settings box, only while disarmed; BoatLink ends it after 20 s, on any mode change,
+  E-stop or link loss. Optional, so `proto` stays 1; the simulator answers it too. Turbidity only on Serial (every 1 s), not sent to
   the app: notes would flood the logs (as telemetry it would need a protocol change).
 - Uses `../firmware/lib`, so the protocol code is the same as the boat's. A starting point for
   the real boat code (swap DemoNav's position / heading for the GPS / compass).

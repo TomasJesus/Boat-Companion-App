@@ -19,7 +19,7 @@ Browser <-> backend messages ("envelopes", JSON objects with a "kind") are NOT t
 protocol; they carry it. Backend -> browser:
 
     status      snapshot on connect: link (+ since_ms), log file, sample label, last hello /
-                telemetry / boat settings (b_cfg), E-stop, upload, sensor = [msg, …] (the latest sensor messages,
+                telemetry / boat settings (b_cfg) / motor test, E-stop, upload, sensor = [msg, …] (the latest sensor messages,
                 replayed by the page in order: state, calibration, samples, …),
                 boat_runs (the boat's last list of runs), download, session
     rx          a boat message:      pc_ms, line (unchanged), msg
@@ -79,7 +79,8 @@ from boat_link import (
 
 # Commands a browser may send directly. Route upload is done by the backend itself.
 # hello / auth / time belong to the session the hub opens itself.
-BROWSER_COMMANDS = frozenset({p.PING, p.ARM, p.START, p.DISARM, p.ESTOP, p.RUNS, p.B_SET}) | p.SENSOR_COMMANDS
+BROWSER_COMMANDS = frozenset({p.PING, p.ARM, p.START, p.DISARM, p.ESTOP, p.RUNS, p.B_SET,
+                              p.M_TEST}) | p.SENSOR_COMMANDS
 DOWNLOAD_IDLE = 5.0  # seconds without a chunk: the download stops (resume later)
 DOWNLOAD_REPORT_EVERY = 25  # chunks between progress envelopes
 RECENT_SAMPLES = 50  # final test results kept for a page that (re)connects
@@ -159,6 +160,7 @@ class Hub:
         self._last_tel: dict[str, Any] | None = None
         self._last_tel_pc_ms: int | None = None
         self._boat_cfg: dict[str, Any] | None = None  # the boat's settings (b_cfg), this connection
+        self._motor_test = "off"  # the boat's last m_test event (left / right / off)
         self._overflow_warned = False
         self._link_since_ms: int | None = None
         self._boat_runs: list[dict[str, Any]] | None = None
@@ -265,6 +267,7 @@ class Hub:
                 "tel": self._last_tel,
                 "tel_pc_ms": self._last_tel_pc_ms,
                 "cfg": self._boat_cfg,
+                "m_test": self._motor_test,
             },
             "estop": dict(self._estop),
             "upload": self._last_upload,
@@ -638,6 +641,7 @@ class Hub:
             self.log.info(f"disconnected: {event.reason}")
             self._link_since_ms = None
             self._boat_cfg = None  # the next boat (or the same after a restart) reports its own
+            self._motor_test = "off"  # the boat ends a motor test when the app disconnects
             self._link_down.set()
             if self._session_task is not None:
                 self._session_task.cancel()
@@ -670,6 +674,8 @@ class Hub:
             self._on_runs(msg)
         elif t == p.B_CFG:
             self._boat_cfg = msg
+        elif t == p.EVENT and msg.get("what") == p.EV_M_TEST and msg.get("text") in p.MOTORS:
+            self._motor_test = msg["text"]
         elif t == p.RUN_END:
             self._on_run_chunk(msg)
         elif t == p.TEL:

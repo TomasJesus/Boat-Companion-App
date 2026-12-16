@@ -61,6 +61,7 @@ ROUTE_MEMORY = 400_000  # bytes the simulated board has for a route (else too_bi
 
 SAMPLE_EVERY_M = 45  # default sample spacing on a mission (metres; ~30 s at cruise speed)
 SETTINGS_RANGE = {"smp_m": (1, 1000)}  # the simulated boat code's settings: min, max
+MOTOR_TEST_S = 20.0  # a motor test ends this long after the last m_test (real seconds)
 
 # What a command handler returns: None (accepted) or the "why" of a refusal, plus the events
 # (what, text) to send after the ack.
@@ -110,6 +111,8 @@ class SimBoat:
         self.sensor = SimSensor(self._send, lambda: (self.lat, self.lon, self.gps), self._ms, self._rng)
         self._since_sample = 0.0  # metres driven since the last sample
         self.settings: dict[str, int] = {"smp_m": SAMPLE_EVERY_M}
+        self.motor_test = "off"  # left / right / off (PROTOCOL.md 5.5); the sim has no motors
+        self._motor_test_at = 0.0  # real time of the last m_test that started or renewed it
         self._held: list[dict[str, Any]] | None = None  # messages a command caused, sent after its ack
         self.runs: list[SimRun] = []  # the SD card, oldest first
         self._run: SimRun | None = None  # being recorded
@@ -136,6 +139,7 @@ class SimBoat:
         self._answered.clear()
         self._upload = None  # an unfinished upload is dropped; the stored route stays
         self._outbox.clear()  # a download stops
+        self._end_motor_test()  # nobody could end it any more
 
     def receive_line(self, line: str) -> None:
         """One line from the app (without its newline). Bad lines get an `error` answer."""
@@ -168,6 +172,8 @@ class SimBoat:
     def tick(self, dt: float = TICK_S) -> None:
         """`dt` seconds of real time have passed: move, then send telemetry."""
         self._advance(dt * self.time_factor)
+        if self.motor_test != "off" and self._clock() - self._motor_test_at >= MOTOR_TEST_S:
+            self._end_motor_test()
         self._send(self.telemetry())
         for _ in range(min(CHUNKS_PER_TICK, len(self._outbox))):
             self._send(self._outbox.popleft())
@@ -296,6 +302,7 @@ class SimBoat:
         for what, text in events:
             self._event(what, text)
         if (self.arm, self.mode) != before:
+            self._end_motor_test()  # any mode change ends it
             self._send(self.telemetry())  # at once after every mode change
 
     def _handlers(self) -> dict[str, Callable[[dict[str, Any]], CommandResult]]:
@@ -305,7 +312,7 @@ class SimBoat:
             p.DISARM: self._cmd_disarm, p.ESTOP: self._cmd_estop,
             p.ROUTE_BEGIN: self._cmd_route_begin, p.ROUTE_CHUNK: self._cmd_route_chunk,
             p.ROUTE_END: self._cmd_route_end, p.RUNS: self._cmd_runs, p.RUN_GET: self._cmd_run_get,
-            p.RUN_STOP: self._cmd_run_stop, p.B_SET: self._cmd_b_set,
+            p.RUN_STOP: self._cmd_run_stop, p.B_SET: self._cmd_b_set, p.M_TEST: self._cmd_m_test,
         }
 
     def _cmd_hello(self, _msg: dict[str, Any]) -> CommandResult:
@@ -334,6 +341,26 @@ class SimBoat:
         self.settings.update(given)
         self._send(self._cfg())
         return None, []
+
+    def _cmd_m_test(self, msg: dict[str, Any]) -> CommandResult:
+        motor = msg.get("motor")
+        if motor not in p.MOTORS:
+            return p.WHY_BAD, []
+        if motor == "off":
+            self._end_motor_test()
+            return None, []
+        if self.arm == p.ARM_ARMED:
+            return p.WHY_ARMED, []
+        self._motor_test_at = self._clock()
+        if motor == self.motor_test:
+            return None, []  # the same motor again: only the time limit restarts
+        self.motor_test = motor
+        return None, [(p.EV_M_TEST, motor)]
+
+    def _end_motor_test(self) -> None:
+        if self.motor_test != "off":
+            self.motor_test = "off"
+            self._event(p.EV_M_TEST, "off")
 
     def _cmd_auth(self, msg: dict[str, Any]) -> CommandResult:
         mac = msg.get("mac")
@@ -406,6 +433,7 @@ class SimBoat:
 
     def _do_estop(self) -> bool:
         """Stop at once. False when already stopped (idempotent: no new event)."""
+        self._end_motor_test()  # also when already stopped
         if self.mode == p.MODE_STOPPED:
             return False
         self._stop(p.MODE_STOPPED)

@@ -89,7 +89,7 @@ int nav_step(nav_t *nav, const nav_cfg_t *cfg, double tlat, double tlon, double 
 {
     int ev = 0;
     nav->turn_dir = 0;
-    nav->speed = 0.0;
+    if (nav->phase != NAV_DRIVING) nav->speed = 0.0;
     if (nav->phase == NAV_SAMPLING || dt <= 0.0) return 0;
     if (nav->phase == NAV_IDLE) nav->phase = NAV_TURNING;   /* a mission (re)started */
 
@@ -97,6 +97,7 @@ int nav_step(nav_t *nav, const nav_cfg_t *cfg, double tlat, double tlon, double 
     if (dist < 0.01) {   /* already there (e.g. two points in the same place) */
         nav->lat = tlat;
         nav->lon = tlon;
+        nav->speed = 0.0;
         nav->phase = NAV_TURNING;
         return NAV_EV_REACHED;
     }
@@ -115,13 +116,26 @@ int nav_step(nav_t *nav, const nav_cfg_t *cfg, double tlat, double tlon, double 
         return 0;
     }
 
-    /* Driving: straight at the target (the heading follows it, so no drift). */
-    double move = cfg->speed_mps * dt;
+    /* Driving: straight at the target (the heading follows it, so no drift). Speed up to the
+       top speed, and slow down in time to stop at the point or the next sample (v = sqrt(2 a d)). */
+    double v = cfg->speed_mps;
+    if (cfg->accel_mps2 > 0.0) {
+        double stop_m = dist;
+        if (sample_every_m > 0.0 && sample_every_m - nav->since_sample_m < stop_m)
+            stop_m = fmax(sample_every_m - nav->since_sample_m, 0.0);
+        v = nav->speed + cfg->accel_mps2 * dt;
+        double v_stop = sqrt(2.0 * cfg->accel_mps2 * stop_m);
+        if (v > v_stop) v = v_stop;
+        if (v > cfg->speed_mps) v = cfg->speed_mps;
+        if (v < 0.05) v = 0.05;   /* creep the last centimetres */
+    }
+    double move = v * dt;
     nav->heading = want;
-    nav->speed = cfg->speed_mps;
+    nav->speed = v;
     if (move >= dist) {
         nav->lat = tlat;
         nav->lon = tlon;
+        nav->speed = 0.0;
         nav->since_sample_m += dist;
         nav->phase = NAV_TURNING;
         ev |= NAV_EV_REACHED;

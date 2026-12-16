@@ -148,4 +148,17 @@ describe("store", () => {
     if (status.kind === "status") s = apply(s, { ...status, boat: { ...status.boat, cfg: cfg } });
     expect(s.boatCfg?.set.motor_pct).toBe(50);
   });
+
+  it("shows the motor test as the boat reports it", () => {
+    const ev = (text: unknown) => ({ kind: "rx" as const, pc_ms: 1, line: "", msg: { t: "event", ms: 1, what: "m_test", text } });
+    let s = apply(initialState(), statusEnv(true), ev("left"));
+    expect(s.motorTest).toBe("left");
+    s = apply(s, ev("both")); // unusable: ignored
+    expect(s.motorTest).toBe("left");
+    s = apply(s, { kind: "link", pc_ms: 3, connected: false, text: "lost" });
+    expect(s.motorTest).toBe("off");
+    const status = statusEnv(true);
+    if (status.kind === "status") s = apply(s, { ...status, boat: { ...status.boat, m_test: "right" } });
+    expect(s.motorTest).toBe("right");
+  });
 });

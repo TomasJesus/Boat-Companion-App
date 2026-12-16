@@ -1324,7 +1324,7 @@ firmware/
   lib/BoatLink/               the boat side of protocol v1
   lib/BacteriaSensor/         copy of the sensor library (Part B)
   src/main.cpp                bench "boat" sketch for the dev board
-  test/test_boatlink/         34 Unity tests on the PC with a fake board
+  test/test_boatlink/         35 Unity tests on the PC with a fake board
 desktop/  launcher.py BoatCompanion.spec build.py README.md
 server/   Dockerfile README.md      (+ render.yaml and .dockerignore in the root)
 ```
@@ -1895,7 +1895,7 @@ flash 12.3 %) and `pio run -e nano_esp32`.
 
 ### C7.3 Tests
 
-`pio test -e native` runs **34 Unity tests** of the real library on the PC with a fake board.
+`pio test -e native` runs **35 Unity tests** of the real library on the PC with a fake board.
 They cover:
 - JSON reading and writing, CRC and HMAC test values;
 - the session and key, ids and remembered acks;
@@ -1987,7 +1987,7 @@ Documents\BoatCompanion\            (--data-dir overrides; tests use a temporary
 |---|---|---|
 | Backend, pytest (simulator only, never hardware) | **265 tests**, all pass | Protocol encode / decode, limits, key, CRC, chunking; session log; hub (forwarding, ids, session setup, reconnect sends nothing, sensor cache); E-stop re-send, unreachable, confirmed; route upload incl. lost acks and refusals; run download, resume, CRC mismatch, **lost-bytes pieces**, SD import, completeness; simulated boat (every rule and refusal, driving, geofence, end of mission, link loss); simulated sensor; BLE link with a fake client; web server incl. Origin rule and demo mode |
 | Frontend, Vitest (+ jsdom) | **139 tests**, all pass; type check clean | Store reducer, sensor reducer, stale timers, **UI safety rules**, route model, checks, auto fence, cover area, coordinate parsing, GeoJSON / GPX, editor undo / redo, wheel zoom, log view, heat map maths, Runs page model, **chart scale** |
-| BoatLink, Unity on the PC | **34 tests** | Section C7.3 |
+| BoatLink, Unity on the PC | **35 tests** | Section C7.3 |
 | BacteriaSensor (rig), Unity on the PC | **91 tests** | Part B section 8.5 |
 | Manual | – | Every feature in Firefox / Zen first, then Chrome / Edge; screenshots of the pages with headless Chrome against the simulator |
 | Hardware | 7 and 8 Dec 2026 | Part D. The user tested; the AI assistant never had access to the hardware |
@@ -2004,7 +2004,7 @@ Documents\BoatCompanion\            (--data-dir overrides; tests use a temporary
 | b1f28a3 | 5 Dec 14:55 | Telemetry and Sensor pages added | 37 files, +2 530 | M5 Telemetry, M6 Sensor page + simulated sensor (bench-protocol shapes then) |
 | 13f80c4 | 5 Dec 16:41 | Run page and bacteria heatmap v0 added | 34 files, +2 364 | M7 Runs page (download, completeness, SD import, exports), simulated SD card, heat map v0 |
 | 5957209 | 6 Dec 16:56 | heatmap improved and protocol made | 66 files, +2 918 / −1 375 | **Protocol v1** written and implemented (M9: key, time, arm without fix, `no_sd`, library-struct sensor messages, no route limits), `temp-1` removed; M8 desktop executable; heat map changed to kriging |
-| 094653c | 7 Dec 23:10 | Bluetooth connection implemented | 56 files, +9 253 | M10 BoatLink library + bench sketch + unit tests (33 then, 34 after the boat settings of 15 Dec); M11 `BleLink` (bleak); copy of BacteriaSensor; **the run-download fix (`writeTo`)** |
+| 094653c | 7 Dec 23:10 | Bluetooth connection implemented | 56 files, +9 253 | M10 BoatLink library + bench sketch + unit tests (33 then; 34 with the boat settings of 15 Dec, 35 with the motor test of 16 Dec); M11 `BleLink` (bleak); copy of BacteriaSensor; **the run-download fix (`writeTo`)** |
 | (uncommitted) | 7–14 Dec | – | 17 files changed + new | Stricter download checks (piece length), sensor chart scale, online demo (`--demo`, Docker, Render), demo badge, doc updates, this document |
 
 ### C12.2 Milestones

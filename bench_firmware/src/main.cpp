@@ -11,6 +11,7 @@
  *   D7  sample now          D8  skip to the next target     D9  stop switch
  *   A3  simulated GPS fix on / off                          A6  outside the geofence
  * Serial console (115200 baud, a letter + Enter): s n x g o as the buttons, ? status, h help.
+ * Motor test: from the app (Boat settings, "Motor test"), one motor at a time while disarmed.
  */
 #include <Arduino.h>
 #include <math.h>
@@ -31,8 +32,9 @@
 #define HOME_LAT  54.9110
 #define HOME_LON  9.7850
 
-#define SPEED_MPS       3.0    /* constant driving speed */
-#define TURN_DPS        45.0   /* turning on the spot, degrees per second */
+#define SPEED_MPS       3.0    /* top driving speed */
+#define ACCEL_MPS2      1.0    /* speeding up / slowing down (0 -> 3 m/s in 3 s) */
+#define TURN_DPS        20.0   /* turning on the spot, degrees per second */
 #define HEADING_TOL     2.0    /* turned enough within this many degrees */
 #define POS_EVERY_MS    200    /* simulated GPS position to BoatLink */
 #define STATUS_EVERY_MS 2000   /* status line on Serial */
@@ -42,7 +44,7 @@
 
 static const char DEMO_NOTE[] = "bench demo: simulated GPS position, 3 m/s";
 
-static const nav_cfg_t nav_cfg = { SPEED_MPS, TURN_DPS, HEADING_TOL };
+static const nav_cfg_t nav_cfg = { SPEED_MPS, ACCEL_MPS2, TURN_DPS, HEADING_TOL };
 static nav_t nav;
 static bool sim_fix = true;          /* the simulated GPS has a fix (button A3) */
 static bool sampling = false;        /* a sample started by us is running */
@@ -111,7 +113,7 @@ static void start_sample(void)
     sampling = boatlink_take_sample();
     if (sampling) {
         if (boatlink_may_drive()) nav_sample_now(&nav);   /* stand still until it is done */
-        Serial.printf("demo: sample started at %.6f, %.6f (motors off)\n", nav.lat, nav.lon);
+        Serial.printf("demo: sample started at %.6f, %.6f (standing still)\n", nav.lat, nav.lon);
     } else {
         nav_sample_done(&nav);   /* cannot sample: drive on */
         Serial.println("demo: sample refused (sensor missing or busy), driving on");
@@ -204,8 +206,10 @@ static void print_status(void)
                   s->turb_mv, s->turb_raw, s->compass_found ? "ok" : "MISSING", s->mag[0], s->mag[1], s->mag[2],
                   s->imu_found ? "ok" : "MISSING", s->acc[0], s->acc[1], s->acc[2], s->gyr[0], s->gyr[1], s->gyr[2],
                   (unsigned long)s->gps_lines, s->gps_fix ? "yes" : "no", s->gps_fix_pin ? "high" : "low");
-    Serial.printf("      settings: motor_pct %ld, smp_m %ld\n", (long)boatlink_setting("motor_pct"),
-                  (long)boatlink_setting("smp_m"));
+    int test = boatlink_motor_test();
+    Serial.printf("      settings: motor_pct %ld, turn_pct %ld, smp_m %ld%s\n", (long)boatlink_setting("motor_pct"),
+                  (long)boatlink_setting("turn_pct"), (long)boatlink_setting("smp_m"),
+                  test ? (test == 1 ? " | MOTOR TEST left" : " | MOTOR TEST right") : "");
 }
 
 static void print_help(void)
@@ -246,13 +250,26 @@ static void follow_mode(void)
     last_mode = m;
 }
 
-/* One simulation step and the motors to match. */
+/* One simulation step and the motors to match (ramped; stopped at once when not allowed). */
 static void drive(double dt)
 {
+    int pct = (int)boatlink_setting("motor_pct");
+    static int last_test = 0;
+    int test = boatlink_motor_test();   /* BoatLink ends it (time, arm, E-stop, app gone) */
+    if (test != last_test) {
+        motors_stop();   /* the other motor off at once */
+        Serial.printf("demo: motor test %s\n", test == 1 ? "LEFT" : test == 2 ? "RIGHT" : "off");
+        last_test = test;
+    }
+    if (test) {
+        motors_set(test == 1 ? pct : 0, test == 2 ? pct : 0);
+        motors_update(dt);
+        return;
+    }
     const boatlink_route_t *r = boatlink_route();
     int t = boatlink_target();
     if (!boatlink_may_drive() || !r || t < 0) {
-        motors_off();
+        motors_stop();
         return;
     }
     boatlink_point_t p = target_point(r, t);
@@ -264,27 +281,63 @@ static void drive(double dt)
     }
     if (ev & NAV_EV_REACHED) target_reached(t);
 
-    int pct = (int)boatlink_setting("motor_pct");
-    if (!boatlink_may_drive()) motors_off();   /* the mission just ended */
-    else if (nav.phase == NAV_TURNING && nav.turn_dir != 0) motors_turn(nav.turn_dir, pct);
-    else if (nav.phase == NAV_DRIVING) motors_forward(pct);
-    else motors_off();
+    if (!boatlink_may_drive()) {   /* the mission just ended */
+        motors_stop();
+        return;
+    }
+    int turn = (int)boatlink_setting("turn_pct");
+    if (nav.phase == NAV_TURNING && nav.turn_dir != 0) {
+        motors_set(nav.turn_dir * turn, -nav.turn_dir * turn);   /* right: left forward, right back */
+    } else if (nav.phase == NAV_DRIVING) {
+        int fwd = (int)lround(pct * nav.speed / SPEED_MPS);   /* follows the simulated speed */
+        motors_set(fwd, fwd);
+    } else {
+        motors_set(0, 0);   /* sampling, or just arrived: ramp down */
+    }
+    motors_update(dt);
+}
+
+/* The Nano's boot code fades its RGB LED with analogWrite and keeps 3 of the ESP32-S3's 8 PWM
+   channels. Motors (4) + sensor LEDs (2) need 6: give those 3 back, or the LED attached last
+   (amber) gets no channel and never lights. */
+static void free_rgb_pwm(void)
+{
+    const int pins[] = { LED_RED, LED_GREEN, LED_BLUE };
+    for (int pin : pins) {
+        ledcDetach(pin);
+        pinMode(pin, OUTPUT);
+        digitalWrite(pin, HIGH);   /* the RGB LED is on when LOW: off */
+    }
+}
+
+/* Every motor and sensor LED pin must have a PWM channel (0 Hz: it has none). */
+static void check_pwm(void)
+{
+    const int pins[] = { PIN_LEFT_FWD, PIN_LEFT_REV, PIN_RIGHT_FWD, PIN_RIGHT_REV,
+                         BACTERIA_PIN_LED_BLUE, BACTERIA_PIN_LED_AMBER };
+    for (int pin : pins) {
+        if (ledcReadFreq(pin) == 0) Serial.printf("demo: WARNING pin %d has no PWM channel\n", pin);
+    }
 }
 
 void setup()
 {
-    motors_begin();   /* first: the motor pins low before anything else */
+    free_rgb_pwm();
+    motors_begin();   /* the motor pins low before anything else */
     Serial.begin(115200);
     delay(500);   /* time to open the monitor */
     for (button_t &b : buttons) pinMode(b.pin, INPUT_PULLUP);
     Serial.println("\ndemo: BoatLink bench demo (Nano ESP32), simulated GPS. Type h for help.");
 
     /* Settings the app may change (Mission page, "Boat settings"). */
-    boatlink_add_setting("motor_pct", 0, 100, 50);
+    boatlink_add_setting("motor_pct", MOTOR_MIN_PCT, 100, 50);   /* driving power */
+    boatlink_add_setting("turn_pct", MOTOR_MIN_PCT, 100, 30);    /* turning on the spot */
     boatlink_add_setting("smp_m", 1, 500, 10);
 
+    boatlink_allow_motor_test();   /* the app's Motor test buttons */
     boatlink_begin();   /* also BacteriaSensor (and I2C), the SD card and Bluetooth */
     sensors_begin();
+    check_pwm();
     boatlink_set_battery(-1);   /* the battery is not measured */
     place_at_start();
     print_status();

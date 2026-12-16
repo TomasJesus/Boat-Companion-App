@@ -78,6 +78,13 @@ int pct = boatlink_setting("motor_pct");          // the app may have changed it
 
 At most 8, kept until restart. `bench_firmware/` (the bench demo) uses three.
 
+### Motor test from the app
+
+`boatlink_allow_motor_test()` in `setup()` offers the app's Left / Right / Off buttons
+(PROTOCOL.md 5.5). `boatlink_motor_test()` returns 0 (none), 1 (left) or 2 (right): run only
+that motor, gently. BoatLink allows it only while disarmed and ends it after 20 s, on any mode
+change, E-stop or when the app disconnects.
+
 ## The rules (BoatLink keeps them)
 
 - The boat starts up **disarmed** and may only drive while `boatlink_may_drive()` is true
