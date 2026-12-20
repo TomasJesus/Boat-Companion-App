@@ -82,11 +82,22 @@ describe("connection", () => {
     await expect(answer).resolves.toEqual({ ok: false, why: "boat not connected", notSent: true });
   });
 
+  it("keeps a boat answer that arrives before the backend says it sent the command", async () => {
+    // Over BLE the ack can beat "cmd_sent" (the write waits for the boat's confirmation).
+    const socket = FakeSocket.last;
+    socket.open();
+    const answer = conn.command("s_led", { led: "amber" });
+    const ref = (socket.sent[0] as { ref: string }).ref;
+    socket.receive({ kind: "rx", pc_ms: 1, line: "", msg: { t: "ack", id: 7, cmd: "s_led", ok: true } });
+    socket.receive({ kind: "cmd_sent", ref, id: 7, t: "s_led" });
+    await expect(answer).resolves.toEqual({ ok: true, why: undefined });
+  });
+
   it("gives up waiting after a timeout", async () => {
     FakeSocket.last.open();
     const answer = conn.command("disarm");
     vi.advanceTimersByTime(5000);
-    await expect(answer).resolves.toMatchObject({ ok: false, why: "no answer from the boat" });
+    await expect(answer).resolves.toMatchObject({ ok: false, why: "no answer from the boat", noAnswer: true });
   });
 
   it("does not send without a backend and reconnects by itself", async () => {

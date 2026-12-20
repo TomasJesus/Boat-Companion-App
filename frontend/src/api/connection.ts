@@ -8,15 +8,23 @@ import type { Store } from "../state/store";
 
 const RECONNECT_MS = 1000;
 const ANSWER_TIMEOUT_MS = 5000;
+const EARLY_ACKS = 20; // acks kept until their cmd_sent arrives (see handle)
 
 /** The outcome of one command: the boat's answer, or why it never got one. */
 export interface CommandResult {
   ok: boolean;
   why?: string; // the boat's "why" (refused) or the app's reason (not sent / no answer)
   notSent?: boolean; // true when it never reached the boat
+  noAnswer?: boolean; // sent, but no answer came in time (it may still have been done)
+}
+
+/** "not sent", "no answer" or "refused": what to call a failed command. */
+export function failWord(r: CommandResult): string {
+  return r.notSent ? "not sent" : r.noAnswer ? "no answer" : "refused";
 }
 
 interface Pending {
+  t: string;
   resolve: (result: CommandResult) => void;
   timer: ReturnType<typeof setTimeout>;
   id: number | null; // known once the backend has sent it
@@ -26,6 +34,9 @@ export class Connection {
   private socket: WebSocket | null = null;
   private nextRef = 1;
   private pending = new Map<string, Pending>(); // by our reference
+  // The boat can answer before the backend tells us the command's id (a BLE write returns
+  // after the answer arrived): keep those answers until the id comes.
+  private early = new Map<number, { cmd?: string; ok: boolean; why?: string }>();
   private stopped = false;
 
   constructor(private store: Store, private url = defaultUrl()) {}
@@ -57,6 +68,7 @@ export class Connection {
     };
     socket.onclose = () => {
       this.socket = null;
+      this.early.clear(); // ids restart with a new backend
       this.store.setSocket("closed");
       this.failAll("the app lost its backend");
       if (!this.stopped) setTimeout(() => this.open(), RECONNECT_MS);
@@ -67,14 +79,28 @@ export class Connection {
   handle(env: Envelope): void {
     if (env.kind === "cmd_sent") {
       const p = env.ref ? this.pending.get(env.ref) : undefined;
-      if (p) p.id = env.id;
+      if (p && env.ref) {
+        p.id = env.id;
+        const ack = this.early.get(env.id);
+        if (ack && (ack.cmd === undefined || ack.cmd === p.t)) {
+          this.early.delete(env.id);
+          this.finish(env.ref, { ok: ack.ok, why: ack.why });
+        }
+      }
     } else if (env.kind === "cmd_failed") {
       if (env.ref) this.finish(env.ref, { ok: false, why: env.why, notSent: true });
     } else if (env.kind === "rx" && isAck(env.msg)) {
+      const ack = env.msg;
+      let matched = false;
       for (const [ref, p] of this.pending) {
-        if (p.id !== null && p.id === env.msg.id) {
-          this.finish(ref, { ok: env.msg.ok, why: env.msg.why });
+        if (p.id !== null && p.id === ack.id) {
+          this.finish(ref, { ok: ack.ok, why: ack.why });
+          matched = true;
         }
+      }
+      if (!matched && typeof ack.id === "number" && [...this.pending.values()].some((p) => p.id === null)) {
+        this.early.set(ack.id, { cmd: typeof ack.cmd === "string" ? ack.cmd : undefined, ok: ack.ok, why: ack.why });
+        if (this.early.size > EARLY_ACKS) this.early.delete(this.early.keys().next().value as number);
       }
     }
     this.store.apply(env);
@@ -88,8 +114,8 @@ export class Connection {
         resolve({ ok: false, why: "the app is not connected to its backend", notSent: true });
         return;
       }
-      const timer = setTimeout(() => this.finish(ref, { ok: false, why: "no answer from the boat" }), ANSWER_TIMEOUT_MS);
-      this.pending.set(ref, { resolve, timer, id: null });
+      const timer = setTimeout(() => this.finish(ref, { ok: false, why: "no answer from the boat", noAnswer: true }), ANSWER_TIMEOUT_MS);
+      this.pending.set(ref, { t, resolve, timer, id: null });
       this.socket.send(JSON.stringify({ kind: "cmd", t, ref, args }));
     });
   }

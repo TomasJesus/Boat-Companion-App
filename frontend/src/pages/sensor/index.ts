@@ -2,7 +2,7 @@
 // Commands go to the boat, which may refuse them (shown inline). Everything shown is the
 // boat's own data: readings, its answer per sample and per run, its calibration.
 
-import type { Connection } from "../../api/connection";
+import { failWord, type Connection } from "../../api/connection";
 import {
   CMD_S_CAL,
   CMD_S_GET,
@@ -32,6 +32,8 @@ import type { Page } from "../page";
 import { CalGrid } from "./calgrid";
 import { ChannelChart } from "./chart";
 import { DEFAULT_SCALE, SCALES } from "./scale";
+
+const upper = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
 const LED_NAMES = { blue: "Blue", amber: "Amber", off: "Off" } as const;
 const SCALE_KEY = "boatcompanion.sensor.scale"; // the chart's display scale, kept between visits
@@ -354,7 +356,7 @@ export class SensorPage implements Page {
   private async send(t: SensorCommand, what: string, args?: Record<string, string | number>): Promise<void> {
     this.showResult("");
     const r = await this.connection.command(t, args);
-    if (!r.ok) this.showResult(`${r.notSent ? "Not sent" : "Refused"} · ${what} · ${whyText(r.why)} · ${fmtClock(Date.now())}`);
+    if (!r.ok) this.showResult(`${upper(failWord(r))} · ${what} · ${whyText(r.why)} · ${fmtClock(Date.now())}`);
     this.render(Date.now()); // a refused setting goes back to the boat's value
   }
 

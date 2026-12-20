@@ -3,7 +3,7 @@
 // every value and may refuse it (shown inline); the box shows the boat's value, never ours.
 // Also the motor test (PROTOCOL.md 5.5): one motor at a time while disarmed.
 
-import type { Connection } from "../api/connection";
+import { failWord, type Connection } from "../api/connection";
 import { ARM_DISARMED, CMD_B_SET, CMD_M_TEST, whyText, type BoatCfg, type Motor } from "../api/protocol";
 import type { AppState } from "../state/store";
 import { h, setText } from "./dom";
@@ -117,7 +117,7 @@ export class BoatSettings {
     }
     this.show("");
     const r = await this.connection.command(CMD_B_SET, { [row.name]: value });
-    if (!r.ok) this.show(`${row.label} ${r.notSent ? "not sent" : "refused"}: ${whyText(r.why)}`, true);
+    if (!r.ok) this.show(`${row.label} ${failWord(r)}: ${whyText(r.why)}`, true);
     else this.show(`${row.label} set to ${value}${row.unit ? " " + row.unit : ""}`);
     input.blur();
   }
@@ -127,7 +127,7 @@ export class BoatSettings {
     const r = await this.connection.command(CMD_M_TEST, { motor });
     if (r.ok) return; // the pressed button follows the boat's m_test event
     const why = r.why === "unknown" ? "this boat has no motor test" : whyText(r.why);
-    this.show(`Motor test ${r.notSent ? "not sent" : "refused"}: ${why}`, true);
+    this.show(`Motor test ${failWord(r)}: ${why}`, true);
   }
 
   private show(text: string, bad = false): void {

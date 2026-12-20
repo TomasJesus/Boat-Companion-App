@@ -103,6 +103,13 @@ this demo always uses the same boat-side protocol code as the real boat.
 `-D MOTOR_PWM_HZ=...` in `platformio.ini` (the L298N copes up to about 25 kHz). After a change,
 check the lowest power at which the motors still start: `MOTOR_MIN_PCT` in `src/motors.h`.
 
+**Flash storage (calibration, route):** LittleFS on the Nano ESP32's `ffat` partition (its
+table has no `spiffs`, and the DFU upload never changes the table). BacteriaSensor and BoatLink
+choose it by themselves on this board (`BACTERIA_FS_PARTITION`, `BOATLINK_FS_PARTITION`). The
+first start after this change formats it (up to a minute); then calibrate once. The start-up
+line `flash storage (ffat) ok` confirms it. The sensor starts at **128x, 100 %**
+(`BACTERIA_GAIN` / `BACTERIA_LED_POWER_PCT` in `platformio.ini`).
+
 **PWM channels:** the ESP32-S3 has 8. The Nano's boot code keeps 3 for its RGB LED fade, so
 `setup()` frees them first (`free_rgb_pwm`); the motors use 4 and the sensor LEDs 2. Without
 that, the amber LED (attached last) got no channel and never lit, on any pin. A start-up line

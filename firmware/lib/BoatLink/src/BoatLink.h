@@ -79,6 +79,14 @@
 #define BOATLINK_SD_FREQ_HZ  4000000      /* SPI clock; 4 MHz is plenty and safe on jumper wires */
 #endif
 
+#ifndef BOATLINK_FS_PARTITION             /* flash partition for the route (LittleFS); the same */
+#if defined(ARDUINO_NANO_ESP32)           /* as BacteriaSensor's BACTERIA_FS_PARTITION */
+#define BOATLINK_FS_PARTITION "ffat"      /* the Nano ESP32's table has no "spiffs" */
+#else
+#define BOATLINK_FS_PARTITION "spiffs"
+#endif
+#endif
+
 #ifndef BOATLINK_BOARD_NAME
 #define BOATLINK_BOARD_NAME  "esp32s3_devkitc"  /* sent to the app in "hello" */
 #endif

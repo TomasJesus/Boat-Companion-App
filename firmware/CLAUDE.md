@@ -7,7 +7,9 @@ the boat repo and includes BoatLink like it includes BacteriaSensor). See docs/P
 
 ## Layout
 - `lib/BacteriaSensor/`: the sensor library, copied from the sensor rig. Do not change it here
-  without asking (its home is the rig repo); pins are set from `platformio.ini`.
+  without asking (its home is the rig repo); pins are set from `platformio.ini`. Changed here
+  on 17 Dec 2026 (approved): `BACTERIA_FS_PARTITION` (LittleFS partition, "ffat" on the Nano
+  ESP32, whose table has no "spiffs"); copy it back to the rig repo.
 - `lib/BoatLink/`: `src/BoatLink.h` (settings + API, the only file the boat code needs),
   `src/BoatLink.c` (core: lines, session, commands, modes, telemetry, time),
   `src/internal/`: `bl_route` (route upload, checks, flash, geofence), `bl_runs` (SD card:

@@ -102,7 +102,7 @@ change, E-stop or when the app disconnects.
 
 | | Where |
 |---|---|
-| Route | flash (`/boatlink_route.txt`), kept after a restart |
+| Route | flash (`/boatlink_route.txt`), kept after a restart. LittleFS partition `BOATLINK_FS_PARTITION`: `ffat` on the Nano ESP32 (its table has no `spiffs`), else `spiffs`; the same as BacteriaSensor's |
 | Runs | SD card, `/runs/<id>.jsonl`, one line per message, flushed every second |
 | Run list | SD card, `/runs/index.jsonl` (unfinished runs are added at the next start) |
 | Run counter (no clock) | flash (`/boatlink_runs.txt`) |

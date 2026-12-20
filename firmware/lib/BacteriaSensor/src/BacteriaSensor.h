@@ -91,6 +91,14 @@
 #define BACTERIA_CAL_FILE        "/cal.bin"  /* calibration file in flash (LittleFS) */
 #endif
 
+#ifndef BACTERIA_FS_PARTITION              /* ESP32: flash partition LittleFS uses */
+#if defined(ARDUINO_NANO_ESP32)
+#define BACTERIA_FS_PARTITION    "ffat"      /* the Nano ESP32's table has no "spiffs" */
+#else
+#define BACTERIA_FS_PARTITION    "spiffs"    /* the usual ESP32 tables */
+#endif
+#endif
+
 #ifndef BACTERIA_BOARD_NAME
 #define BACTERIA_BOARD_NAME      "boat"      /* only used in diagnostics */
 #endif

@@ -165,7 +165,9 @@ void bl_hw_link_service(void)
 static bool flash_ready(void)
 {
     static bool ok = false;
-    if (!ok) ok = LittleFS.begin(true);   /* already mounted by BacteriaSensor: just true */
+    /* Already mounted by BacteriaSensor (same partition): just true. A new partition is
+       formatted once on the first start (a few seconds). */
+    if (!ok) ok = LittleFS.begin(true, "/littlefs", 10, BOATLINK_FS_PARTITION);
     return ok;
 }
 

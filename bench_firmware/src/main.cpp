@@ -14,6 +14,7 @@
  * Motor test: from the app (Boat settings, "Motor test"), one motor at a time while disarmed.
  */
 #include <Arduino.h>
+#include <LittleFS.h>
 #include <math.h>
 
 #include "BacteriaSensor.h"
@@ -335,7 +336,12 @@ void setup()
     boatlink_add_setting("smp_m", 1, 500, 10);
 
     boatlink_allow_motor_test();   /* the app's Motor test buttons */
+    Serial.println("demo: starting (the first start on a new board formats the flash: up to a minute)");
     boatlink_begin();   /* also BacteriaSensor (and I2C), the SD card and Bluetooth */
+    /* Calibration and route live in flash (partition BOATLINK_FS_PARTITION); begin() is just
+       true when it is already mounted. */
+    Serial.printf("demo: flash storage (%s) %s\n", BOATLINK_FS_PARTITION,
+                  LittleFS.begin(true, "/littlefs", 10, BOATLINK_FS_PARTITION) ? "ok" : "FAILED: calibration and route are not kept");
     sensors_begin();
     check_pwm();
     boatlink_set_battery(-1);   /* the battery is not measured */

@@ -1,7 +1,7 @@
 // The Plan view's side panel: name, the three steps, checks, file and boat actions.
 // Errors and refusals are shown inline; no pop-ups.
 
-import { api, type Connection, type RouteFileInfo } from "../../api/connection";
+import { api, failWord, type Connection, type RouteFileInfo } from "../../api/connection";
 import { CMD_ARM, whyText } from "../../api/protocol";
 import { allPass, runChecks, stepPasses, type Check, type Step } from "../../route/checks";
 import { coverArea, MAX_PASSES, type CoverOptions } from "../../route/coverage";
@@ -348,7 +348,7 @@ export class PlanPanel {
     this.arming = false;
     this.noFix.answer(r.ok, r.why);
     // Success shows in the boat's own state (ARMED band, Live view); only problems are written.
-    if (!r.ok) message(this.armMsg, (r.notSent ? "Not sent: " : "Arm refused: ") + whyText(r.why), "bad");
+    if (!r.ok) message(this.armMsg, `Arm ${failWord(r)}: ${whyText(r.why)}`, "bad");
     this.refresh();
   }
 

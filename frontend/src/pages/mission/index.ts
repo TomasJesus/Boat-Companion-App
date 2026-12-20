@@ -2,7 +2,7 @@
 // disarm). Switches to Live when the boat reports ARMED, never back by itself (PLAN.md 4.9).
 // Map, table and side panel are resizable and collapsible; kept in localStorage.
 
-import type { Connection } from "../../api/connection";
+import { failWord, type Connection } from "../../api/connection";
 import { CMD_START, whyText } from "../../api/protocol";
 import { initialView, startButton, viewAfter, type MissionView } from "../../state/rules";
 import type { AppState, Store } from "../../state/store";
@@ -205,7 +205,7 @@ export class MissionPage implements Page {
     this.live.showResult("Starting…");
     const r = await this.connection.command(CMD_START);
     if (r.ok) this.live.showResult("Mission started");
-    else this.live.showResult((r.notSent ? "Start not sent: " : "Start refused: ") + whyText(r.why), true);
+    else this.live.showResult(`Start ${failWord(r)}: ${whyText(r.why)}`, true);
   }
 
   // ---------------------------------------------------------------- keys (Plan view)

@@ -1,7 +1,7 @@
 // The Runs page: get a run off the boat (download, or the SD card file), check that it is
 // complete, review it on the map, export it. Everything shown is the boat's own record.
 
-import { api, type Connection } from "../../api/connection";
+import { api, failWord, type Connection } from "../../api/connection";
 import { CMD_RUNS, whyText, type BoatRunInfo } from "../../api/protocol";
 import type { ExportKind, RunMeta, RunReview } from "../../api/runs";
 import { downloadButton, runsListButton } from "../../state/rules";
@@ -15,6 +15,8 @@ import { Tile } from "../../ui/tile";
 import type { Page } from "../page";
 import { boatRunStatus, endText, fmtBytes, fmtMinutes, incompleteReason, runLine, runTitle } from "./model";
 import { RunMap } from "./runmap";
+
+const upper = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
 const MAX_IMPORT_BYTES = 50_000_000; // as the backend (runs_store.MAX_IMPORT_BYTES)
 const EXPORTS: { kind: ExportKind; label: string }[] = [
@@ -206,7 +208,7 @@ export class RunsPage implements Page {
   private async askBoat(): Promise<void> {
     this.showBoatResult("");
     const r = await this.connection.command(CMD_RUNS);
-    if (!r.ok) this.showBoatResult(`${r.notSent ? "Not sent" : "Refused"} · list runs · ${whyText(r.why)}`);
+    if (!r.ok) this.showBoatResult(`${upper(failWord(r))} · list runs · ${whyText(r.why)}`);
   }
 
   private async download(run: BoatRunInfo): Promise<void> {

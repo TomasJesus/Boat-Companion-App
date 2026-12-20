@@ -97,7 +97,7 @@ void bs_hw_begin(void)
 #if defined(ESP8266)
     fs_ok = LittleFS.begin();
 #else
-    fs_ok = LittleFS.begin(true);
+    fs_ok = LittleFS.begin(true, "/littlefs", 10, BACTERIA_FS_PARTITION);
 #endif
 }
 

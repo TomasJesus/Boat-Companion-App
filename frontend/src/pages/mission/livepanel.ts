@@ -1,7 +1,7 @@
 // Live view side panel: boat state, compass, ARM / START… / DISARM, newest messages.
 // Values are the boat's; greyed out when older than 3 s.
 
-import type { Connection } from "../../api/connection";
+import { failWord, type Connection } from "../../api/connection";
 import { type LatLon, ARM_ARMED, CMD_ARM, CMD_DISARM, MODE_MISSION, telPos, whyText } from "../../api/protocol";
 import { bearing, distance } from "../../route/geo";
 import { matchesBoatRoute, routeOnBoat } from "../../route/model";
@@ -233,7 +233,7 @@ export class LivePanel {
     const r = await this.connection.command(cmd, cmd === CMD_ARM ? this.noFix.armArgs() : undefined);
     this.busy = false;
     if (cmd === CMD_ARM) this.noFix.answer(r.ok, r.why);
-    if (!r.ok) this.showResult((r.notSent ? `${what} not sent: ` : `${what} refused: `) + whyText(r.why), true);
+    if (!r.ok) this.showResult(`${what} ${failWord(r)}: ${whyText(r.why)}`, true);
   }
 
   /** Also used by the Start dialog to report the answer to START. */
